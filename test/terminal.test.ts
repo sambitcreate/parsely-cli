@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { PassThrough } from 'node:stream';
 import {
   createSynchronizedWriteProxy,
+  getFooterWrappedExtraRows,
   getRenderableHeight,
   resetDefaultTerminalBackground,
   setDefaultTerminalBackground,
@@ -14,6 +15,22 @@ test('getRenderableHeight keeps one row free for Ink incremental rendering', () 
   assert.equal(getRenderableHeight(24), 23);
   assert.equal(getRenderableHeight(2), 1);
   assert.equal(getRenderableHeight(1), 1);
+});
+
+test('getRenderableHeight preserves 1-row buffer on standard widths and reserves wrapped footer rows on narrow terminals', () => {
+  // Standard widths keep the exact 1-row render buffer
+  assert.equal(getRenderableHeight(24, 120, 'error'), 23);
+  assert.equal(getRenderableHeight(24, 92, 'error'), 23);
+  assert.equal(getRenderableHeight(24, 80, 'error'), 23);
+
+  // Narrow terminals wrap Footer hints/status and reserve the extra rows
+  assert.ok(getFooterWrappedExtraRows(30, 'error') >= 1);
+  assert.equal(getRenderableHeight(24, 30, 'error'), 24 - 1 - getFooterWrappedExtraRows(30, 'error'));
+  assert.ok(getRenderableHeight(24, 30, 'error') < 23);
+  assert.ok(getRenderableHeight(24, 20, 'scraping') < 22);
+
+  // Never drops below 1 row on tiny terminals
+  assert.equal(getRenderableHeight(3, 12, 'error'), 1);
 });
 
 test('shouldUseSynchronizedOutput defaults to Ghostty and honors overrides', () => {

@@ -84,24 +84,28 @@ The browser path now uses a more browser-like Puppeteer configuration (`userAgen
 | `src/components/LoadingScreen.tsx` | Minimal loading state shown between landing and recipe display |
 | `src/components/Footer.tsx` | Status line and dynamic keybind hints based on current phase |
 | `src/components/ErrorDisplay.tsx` | Error recovery panel with troubleshooting guidance |
-| `test/helpers.test.ts` | Input normalization and URL validation coverage |
-| `test/scraper.test.ts` | Schema extraction and challenge detection coverage |
+| `test/helpers.test.ts` | Input normalization, URL validation, and SSRF guard coverage |
+| `test/scraper.test.ts` | Schema extraction, challenge detection, SSRF redirect, and mocked integration coverage |
 | `test/theme.test.ts` | Theme-mode detection and toggle coverage |
-| `test/terminal.test.ts` | Terminal compatibility matrix and palette/sync helper coverage |
+| `test/terminal.test.ts` | Terminal compatibility matrix, render height, and palette/sync helper coverage |
 | `test/cli-runtime.test.ts` | CLI runtime unit tests with mock stdout and render |
 | `test/cli-pty.test.ts` | PTY integration test for alt-screen escapes via script(1) |
 | `test/shortcuts.test.ts` | Keyboard shortcut coverage for ctrl chords, display quit, and theme toggle |
 | `test/text-layout.test.ts` | Text wrapping coverage for titles and numbered instruction layout |
+| `test/ui-layout.test.ts` | Responsive landing, recipe card, compact footer, and loading layout coverage |
 
 ## Development Commands
 
 ```bash
-npm start              # Run the CLI
-npm run dev            # Run with file watching (auto-reload)
-npm run typecheck      # Type-check without emitting
-npm test               # Run helper and scraper unit tests
-./run.sh               # Quick-start (installs deps if needed)
-./run.sh <url>         # Scrape a specific URL immediately
+pnpm install --frozen-lockfile  # Install pinned dependencies
+pnpm start                      # Run the CLI
+pnpm run dev                    # Run with file watching (auto-reload)
+pnpm typecheck                  # Type-check without emitting
+pnpm test                       # Run all nine test suites
+pnpm build                      # Compile TypeScript to dist/
+pnpm audit                      # Audit dependency advisories
+./run.sh                        # Quick-start (installs deps via pnpm if needed)
+./run.sh <url>                  # Scrape a specific URL immediately
 ```
 
 ## Environment Variables
@@ -157,15 +161,16 @@ Edit `src/theme.ts` — the module now defines both light and dark themes, start
 Run tests with:
 
 ```bash
-npm test
+pnpm test
 ```
 
-The current suite covers runtime and helper behavior rather than deep Ink snapshot rendering:
-- `test/helpers.test.ts` covers URL normalization and pasted newline sanitization
-- `test/scraper.test.ts` covers JSON-LD extraction and challenge-page detection
+The current suite covers all nine test files:
+- `test/helpers.test.ts` covers URL normalization, SSRF IP/DNS guards, and pasted newline sanitization
+- `test/scraper.test.ts` covers JSON-LD extraction, challenge-page detection, AI validation, SSRF redirect checks, and mocked end-to-end scrape flows
 - `test/theme.test.ts` covers theme detection and `Ctrl+T` toggle helpers
-- `test/terminal.test.ts` covers render-height buffering, synchronized-output detection, palette detection, and env-matrix compatibility cases for common macOS and Linux terminals
+- `test/terminal.test.ts` covers render-height buffering (including narrow-terminal footer wrapping), synchronized-output detection, palette detection, and env-matrix compatibility cases for common macOS and Linux terminals
 - `test/cli-runtime.test.ts` covers alt-screen lifecycle, palette reset, and synchronized stdout injection
 - `test/cli-pty.test.ts` covers PTY smoke behavior for alt-screen entry/exit under `script(1)`
 - `test/shortcuts.test.ts` covers phase-relevant shortcut helpers
 - `test/text-layout.test.ts` covers title wrapping and hanging indentation for steps
+- `test/ui-layout.test.ts` covers responsive landing, recipe card, compact footer, and loading copy layout helpers
