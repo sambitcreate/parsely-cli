@@ -1,5 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   containsBrowserChallenge,
   extractRecipeFromHtml,
@@ -8,6 +11,24 @@ import {
   parseAiRecipeResponse,
   scrapeRecipe,
 } from '../src/services/scraper.js';
+
+test('findRecipeJson satisfies shared JSON-LD sanitization contract vectors', () => {
+  const fixturePath = join(
+    dirname(fileURLToPath(import.meta.url)),
+    'fixtures',
+    'contracts',
+    'jsonld-sanitization-vectors.json',
+  );
+  const fixture = JSON.parse(readFileSync(fixturePath, 'utf8')) as {
+    cases: Array<{ name: string; rawScript: string; expectedTitle: string }>;
+  };
+
+  assert.ok(fixture.cases.length > 0);
+  for (const vector of fixture.cases) {
+    const recipe = findRecipeJson([vector.rawScript]);
+    assert.equal(recipe?.name, vector.expectedTitle, `Failed vector: ${vector.name}`);
+  }
+});
 
 test('findRecipeJson returns a direct Recipe object', () => {
   const recipe = findRecipeJson([

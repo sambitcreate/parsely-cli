@@ -379,11 +379,45 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 }
 
 function cleanJsonLd(raw: string): string {
-  return raw
-    .trim()
-    .replace(/^<!--/u, '')
-    .replace(/-->$/u, '')
-    .trim();
+  let text = raw.trim();
+  while (text.length > 0) {
+    const before = text;
+
+    if (text.startsWith('<!--')) {
+      text = text.slice(4).trimStart();
+    } else if (text.slice(0, 9).toUpperCase() === '<![CDATA[') {
+      text = text.slice(9).trimStart();
+    } else if (text.startsWith('//')) {
+      const newlineIndex = text.search(/\r?\n/);
+      text = newlineIndex === -1 ? '' : text.slice(newlineIndex).trimStart();
+    } else if (text.startsWith('/*')) {
+      const closeIndex = text.indexOf('*/', 2);
+      if (closeIndex !== -1) {
+        text = text.slice(closeIndex + 2).trimStart();
+      }
+    }
+
+    if (text.endsWith('-->')) {
+      text = text.slice(0, -3).trimEnd();
+      if (text.endsWith('//')) text = text.slice(0, -2).trimEnd();
+    } else if (text.endsWith(']]>')) {
+      text = text.slice(0, -3).trimEnd();
+      if (text.endsWith('//')) text = text.slice(0, -2).trimEnd();
+    } else if (text.length >= 4 && text.endsWith('*/')) {
+      const openIndex = text.lastIndexOf('/*', text.length - 4);
+      if (openIndex !== -1) {
+        text = text.slice(0, openIndex).trimEnd();
+      }
+    } else {
+      const trailingCommentLine = text.match(/(?:^|\r?\n)[ \t]*\/\/[^\r\n]*$/);
+      if (trailingCommentLine && trailingCommentLine.index !== undefined) {
+        text = text.slice(0, trailingCommentLine.index).trimEnd();
+      }
+    }
+
+    if (text === before) break;
+  }
+  return text;
 }
 
 function schemaTypeNames(value: unknown): string[] {
