@@ -759,6 +759,7 @@ test('App integration: idle -> scraping -> display and error -> retry -> display
       stdout: stdout as unknown as NodeJS.WriteStream,
       stdin: stdin as unknown as NodeJS.ReadStream,
       exitOnCtrlC: false,
+      debug: true,
     },
   );
 
@@ -767,9 +768,12 @@ test('App integration: idle -> scraping -> display and error -> retry -> display
     await waitForOutput(stdout, /Temporary site error/);
     assert.equal(attempt, 1);
 
+    // Allow Ink/React useInput effects on the error screen to attach before writing to stdin
+    await new Promise((r) => setTimeout(r, 50));
+
     // Submit a retry URL on the error screen -> transitions to scraping -> display
     stdin.write('https://public.example.com/risotto');
-    await new Promise((r) => setTimeout(r, 50));
+    await waitForOutput(stdout, /public\.example\.com\/risotto/);
     stdin.write('\r');
     await waitForOutput(stdout, /Retry Risotto/);
     assert.equal(attempt, 2);
@@ -807,6 +811,7 @@ test('App integration: Ctrl+C aborts active scrape and ignores post-abort status
       stdout: stdout as unknown as NodeJS.WriteStream,
       stdin: stdin as unknown as NodeJS.ReadStream,
       exitOnCtrlC: false,
+      debug: true,
     },
   );
 
