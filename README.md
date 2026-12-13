@@ -136,9 +136,9 @@ parsely-cli/
 ```bash
 git clone https://github.com/sambitcreate/parsely-cli.git
 cd parsely-cli
-npm install
-npm run dev
-npm test
+pnpm install --frozen-lockfile
+pnpm run dev
+pnpm test
 ```
 
 ### How It Works

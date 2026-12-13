@@ -19,13 +19,14 @@ import { LoadingScreen } from './components/LoadingScreen.js';
 
 export interface AppProps {
   initialUrl?: string;
+  scrapeFn?: typeof scrapeRecipe;
 }
 
-export function App({ initialUrl }: AppProps) {
+export function App({ initialUrl, scrapeFn = scrapeRecipe }: AppProps) {
   const { exit } = useApp();
   const { width, height } = useTerminalViewport();
-  const renderHeight = getRenderableHeight(height);
   const [phase, setPhase] = useState<AppPhase>(initialUrl ? 'scraping' : 'idle');
+  const renderHeight = getRenderableHeight(height, width, phase);
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => resolveInitialThemeMode());
   const [recipe, setRecipe] = useState<Recipe | null>(null);
   const [scrapeStatus, setScrapeStatus] = useState<ScrapeStatus | null>(null);
@@ -66,7 +67,10 @@ export function App({ initialUrl }: AppProps) {
     setScrapeStatus({ phase: 'browser', message: 'Starting\u2026' });
 
     try {
-      const result = await scrapeRecipe(url, (status) => {
+      const result = await scrapeFn(url, (status) => {
+        if (controller.signal.aborted || activeScrapeController.current !== controller) {
+          return;
+        }
         setScrapeStatus(status);
       }, controller.signal);
 
@@ -88,7 +92,7 @@ export function App({ initialUrl }: AppProps) {
         activeScrapeController.current = null;
       }
     }
-  }, [cancelActiveScrape]);
+  }, [cancelActiveScrape, scrapeFn]);
 
   const handleNewRecipe = useCallback(() => {
     setPhase('idle');

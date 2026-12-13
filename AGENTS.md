@@ -98,12 +98,13 @@ The app is intentionally browser-first. Do not make AI the default path.
 ## Development Commands
 
 ```bash
-npm install
-npm start
-npm run dev
-npm run typecheck
-npm test
-npm run build
+pnpm install --frozen-lockfile
+pnpm start
+pnpm run dev
+pnpm typecheck
+pnpm test
+pnpm build
+pnpm audit
 ```
 
 ## Working Rules
@@ -121,23 +122,29 @@ npm run build
 Before finishing UI or scraper changes, run:
 
 ```bash
-npm run typecheck
-npm test
-npm run build
+pnpm typecheck
+pnpm test
+pnpm build
+pnpm audit
 ```
 
 If the work touches React layout or terminal rendering, also run:
 
 ```bash
-npx -y react-doctor@latest . --verbose --diff
+pnpm dlx react-doctor@latest . --verbose --diff
 ```
 
-The current docs and tests should stay aligned on coverage for:
+The current docs and tests should stay aligned on coverage for all nine test suites:
 
+- URL validation, SSRF guards, and input normalization in `test/helpers.test.ts`
+- Schema extraction, AI validation, SSRF redirects, and mocked scrape integration in `test/scraper.test.ts`
+- Theme detection and toggle helpers in `test/theme.test.ts`
+- Terminal compatibility, render height, and sync/palette helpers in `test/terminal.test.ts`
 - CLI runtime teardown in `test/cli-runtime.test.ts`
 - PTY alt-screen smoke coverage in `test/cli-pty.test.ts`
 - Shortcut helpers in `test/shortcuts.test.ts`
 - Text layout helpers in `test/text-layout.test.ts`
+- Responsive UI layout helpers in `test/ui-layout.test.ts`
 
 ## Existing Docs
 

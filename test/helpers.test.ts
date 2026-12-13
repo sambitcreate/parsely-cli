@@ -2,11 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildOccurrenceKeys,
+  isSafePublicUrl,
   isValidUrl,
   isoToMinutes,
   normalizeRecipeUrl,
+  resolveSafeUrl,
   sanitizeSingleLineInput,
   sanitizeTerminalText,
+  UnsafeUrlError,
 } from '../src/utils/helpers.js';
 
 test('sanitizeSingleLineInput removes carriage returns and newlines', () => {
@@ -121,4 +124,66 @@ test('isValidUrl rejects malformed input', () => {
   assert.equal(isValidUrl('not a url'), false);
   assert.equal(isValidUrl(''), false);
   assert.equal(isValidUrl('http://'), false);
+});
+
+test('isValidUrl rejects CGNAT, benchmarking, multicast, reserved, NAT64, 6to4, and Teredo ranges', () => {
+  // CGNAT / Tailscale (100.64.0.0/10)
+  assert.equal(isValidUrl('http://100.64.0.1/'), false);
+  assert.equal(isValidUrl('http://100.100.100.100/'), false);
+
+  // Benchmarking (198.18.0.0/15)
+  assert.equal(isValidUrl('http://198.18.0.1/'), false);
+
+  // Multicast, reserved, TEST-NET
+  assert.equal(isValidUrl('http://224.0.0.1/'), false);
+  assert.equal(isValidUrl('http://240.0.0.1/'), false);
+  assert.equal(isValidUrl('http://192.0.2.1/'), false);
+
+  // NAT64 (64:ff9b::/96 embedding 169.254.169.254), 6to4 (2002::/16 embedding 127.0.0.1), Teredo, multicast IPv6
+  assert.equal(isValidUrl('http://[64:ff9b::a9fe:a9fe]/'), false);
+  assert.equal(isValidUrl('http://[2002:7f00:1::]/'), false);
+  assert.equal(isValidUrl('http://[2001:0000:4136:e378:8000:63bf:80ff:fffe]/'), false);
+  assert.equal(isValidUrl('http://[ff02::1]/'), false);
+
+  // Embedded credentials, trailing-dot localhost/IP, octal IP literals
+  assert.equal(isValidUrl('https://user:pass@example.com/recipe'), false);
+  assert.equal(isValidUrl('http://localhost./'), false);
+  assert.equal(isValidUrl('http://127.0.0.1./'), false);
+  assert.equal(isValidUrl('http://0177.0.0.1/'), false);
+});
+
+test('resolveSafeUrl and isSafePublicUrl block DNS-rebinding and non-public DNS results', async () => {
+  const rebindLookup = async (hostname: string) => {
+    if (hostname === '169.254.169.254.nip.io') return [{ address: '169.254.169.254', family: 4 }];
+    if (hostname === '127.0.0.1.nip.io') return [{ address: '127.0.0.1', family: 4 }];
+    if (hostname === 'mixed.example.com') {
+      return [
+        { address: '93.184.216.34', family: 4 },
+        { address: '100.64.0.1', family: 4 },
+      ];
+    }
+    if (hostname === 'public.example.com') return [{ address: '93.184.216.34', family: 4 }];
+    return [];
+  };
+
+  assert.equal(await isSafePublicUrl('http://169.254.169.254.nip.io/latest/meta-data', { lookup: rebindLookup }), false);
+  assert.equal(await isSafePublicUrl('http://127.0.0.1.nip.io/', { lookup: rebindLookup }), false);
+  assert.equal(await isSafePublicUrl('https://mixed.example.com/recipe', { lookup: rebindLookup }), false);
+  assert.equal(await isSafePublicUrl('https://empty.example.com/recipe', { lookup: rebindLookup }), false);
+
+  const resolved = await resolveSafeUrl('https://public.example.com/recipe', { lookup: rebindLookup });
+  assert.equal(resolved.address, '93.184.216.34');
+  assert.equal(resolved.family, 4);
+});
+
+test('resolveSafeUrl fails closed on DNS timeout', async () => {
+  const hangingLookup = () => new Promise<Array<{ address: string; family?: number }>>(() => {});
+
+  await assert.rejects(
+    resolveSafeUrl('https://slow.example.com/recipe', {
+      lookup: hangingLookup,
+      timeoutMs: 25,
+    }),
+    UnsafeUrlError,
+  );
 });

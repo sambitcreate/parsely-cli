@@ -14,11 +14,9 @@ fi
 if [ ! -d "node_modules" ]; then
   echo "Installing dependencies..."
   if command -v pnpm &>/dev/null; then
-    pnpm install
-  elif command -v npm &>/dev/null; then
-    npm install
+    pnpm install --frozen-lockfile
   else
-    echo "Error: pnpm or npm is required to install dependencies"
+    echo "Error: pnpm is required to install dependencies. Enable it with 'corepack enable' or install from https://pnpm.io"
     exit 1
   fi
 fi
