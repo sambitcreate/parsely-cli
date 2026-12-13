@@ -1,0 +1,25 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "cdata_wrapped",
+      "rawScript": "<![CDATA[\n{\"@context\":\"https://schema.org\",\"@type\":\"Recipe\",\"name\":\"CDATA Pasta\",\"recipeIngredient\":[\"200g pasta\",\"2 cloves garlic\"],\"recipeInstructions\":[\"Boil pasta.\"]}\n]]>",
+      "expectedTitle": "CDATA Pasta"
+    },
+    {
+      "name": "html_comment_wrapped",
+      "rawScript": "<!--\n{\"@context\":\"https://schema.org\",\"@type\":\"Recipe\",\"name\":\"Commented Soup\",\"recipeIngredient\":[\"4 cups broth\"],\"recipeInstructions\":[\"Simmer.\"]}\n-->",
+      "expectedTitle": "Commented Soup"
+    },
+    {
+      "name": "js_line_comment_and_cdata",
+      "rawScript": "//<![CDATA[\n{\"@context\":\"https://schema.org\",\"@type\":\"Recipe\",\"name\":\"JS CDATA Cake\",\"recipeIngredient\":[\"2 cups flour\"],\"recipeInstructions\":[\"Bake.\"]}\n//]]>",
+      "expectedTitle": "JS CDATA Cake"
+    },
+    {
+      "name": "block_comment_wrapped",
+      "rawScript": "/* recipe json-ld */\n{\"@context\":\"https://schema.org\",\"@type\":\"Recipe\",\"name\":\"Block Comment Salad\",\"recipeIngredient\":[\"1 head lettuce\"],\"recipeInstructions\":[\"Toss.\"]}\n/* end */",
+      "expectedTitle": "Block Comment Salad"
+    }
+  ]
+}
