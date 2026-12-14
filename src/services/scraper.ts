@@ -19,6 +19,18 @@ export interface NutritionInfo {
   fiberContent?: string | null;
   sugarContent?: string | null;
   sodiumContent?: string | null;
+  servingSize?: string | null;
+}
+
+export interface RecipeVideoMetadata {
+  name?: string | null;
+  description?: string | null;
+  url?: string | null;
+  contentUrl?: string | null;
+  embedUrl?: string | null;
+  thumbnailUrl?: string | null;
+  duration?: string | null;
+  uploadDate?: string | null;
 }
 
 export interface Recipe {
@@ -28,9 +40,23 @@ export interface Recipe {
   cookTime: number;
   totalTime: number;
   servings: number;
+  yieldText?: string;
+  yieldQuantity?: number;
+  yieldUnit?: string;
+  ingredientSections?: string[];
+  instructionSections?: string[];
   recipeIngredient?: string[];
-  recipeInstructions?: Array<string | { text?: string; itemListElement?: Array<{ text?: string }> }>;
+  recipeInstructions?: Array<
+    | string
+    | {
+        name?: string;
+        section?: string;
+        text?: string;
+        itemListElement?: Array<{ text?: string; section?: string }>;
+      }
+  >;
   nutrition?: NutritionInfo | null;
+  video?: RecipeVideoMetadata | null;
   source: 'browser' | 'ai';
 }
 
@@ -145,7 +171,15 @@ function normalizeText(value: unknown): string | undefined {
 
 function normalizeInstruction(
   value: unknown,
-): string | { text?: string; itemListElement?: Array<{ text?: string }> } | undefined {
+):
+  | string
+  | {
+      name?: string;
+      section?: string;
+      text?: string;
+      itemListElement?: Array<{ text?: string; section?: string }>;
+    }
+  | undefined {
   if (typeof value === 'string') {
     return normalizeText(value);
   }
@@ -154,22 +188,43 @@ function normalizeInstruction(
     return undefined;
   }
 
-  const text = normalizeText((value as { text?: unknown }).text);
-  const itemListElement = Array.isArray((value as { itemListElement?: unknown }).itemListElement)
-    ? (value as { itemListElement: Array<{ text?: unknown }> }).itemListElement
+  const record = value as {
+    name?: unknown;
+    section?: unknown;
+    text?: unknown;
+    itemListElement?: unknown;
+  };
+  const section = normalizeText(record.section ?? record.name);
+  const text = normalizeText(record.text);
+  const itemListElement = Array.isArray(record.itemListElement)
+    ? record.itemListElement
         .map((item) => {
-          const normalized = normalizeText(item?.text);
-          return normalized ? { text: normalized } : null;
+          if (typeof item === 'string') {
+            const normalized = normalizeText(item);
+            return normalized ? { text: normalized, ...(section ? { section } : {}) } : null;
+          }
+          if (!item || typeof item !== 'object') return null;
+          const itemRecord = item as { text?: unknown; section?: unknown };
+          const normalized = normalizeText(itemRecord.text);
+          const itemSection = normalizeText(itemRecord.section) ?? section;
+          return normalized ? { text: normalized, ...(itemSection ? { section: itemSection } : {}) } : null;
         })
-        .filter((item): item is { text: string } => item !== null)
+        .filter((item): item is { text: string; section?: string } => item !== null)
     : undefined;
 
   if (text) {
-    return { text, ...(itemListElement && itemListElement.length > 0 ? { itemListElement } : {}) };
+    return {
+      text,
+      ...(section ? { section } : {}),
+      ...(itemListElement && itemListElement.length > 0 ? { itemListElement } : {}),
+    };
   }
 
   if (itemListElement && itemListElement.length > 0) {
-    return { itemListElement };
+    return {
+      ...(section ? { name: section, section } : {}),
+      itemListElement,
+    };
   }
 
   return undefined;
@@ -184,7 +239,7 @@ function normalizeInstructions(
       .filter(
         (
           step,
-        ): step is string | { text?: string; itemListElement?: Array<{ text?: string }> } =>
+        ): step is NonNullable<ReturnType<typeof normalizeInstruction>> =>
           Boolean(step),
       );
 
@@ -247,6 +302,143 @@ function parseServings(value: unknown): number {
   return 4;
 }
 
+const SENSITIVE_VIDEO_QUERY_PARAMS = new Set([
+  'token',
+  'access_token',
+  'auth',
+  'sig',
+  'signature',
+  'key',
+  'api_key',
+  'apikey',
+  'x-amz-signature',
+  'x-amz-credential',
+  'x-amz-security-token',
+  'x-goog-signature',
+  'x-goog-credential',
+]);
+
+export function sanitizeVideoUrl(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!trimmed || trimmed.length > 2048) return null;
+
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== 'https:') return null;
+    if (parsed.username || parsed.password) return null;
+    for (const key of parsed.searchParams.keys()) {
+      if (SENSITIVE_VIDEO_QUERY_PARAMS.has(key.toLowerCase())) {
+        return null;
+      }
+    }
+    return parsed.href;
+  } catch {
+    return null;
+  }
+}
+
+export function normalizeVideo(value: unknown): RecipeVideoMetadata | null {
+  if (value == null) return null;
+  const candidates = Array.isArray(value) ? value : [value];
+
+  for (const candidate of candidates) {
+    if (typeof candidate === 'string') {
+      const contentUrl = sanitizeVideoUrl(candidate);
+      if (contentUrl) return { contentUrl };
+      continue;
+    }
+    if (!isRecord(candidate)) continue;
+
+    const thumbnailRaw = Array.isArray(candidate.thumbnailUrl)
+      ? candidate.thumbnailUrl[0]
+      : candidate.thumbnailUrl;
+
+    const video: RecipeVideoMetadata = {
+      name: normalizeText(candidate.name) ?? null,
+      description: normalizeText(candidate.description) ?? null,
+      url: sanitizeVideoUrl(candidate.url),
+      contentUrl: sanitizeVideoUrl(candidate.contentUrl),
+      embedUrl: sanitizeVideoUrl(candidate.embedUrl),
+      thumbnailUrl: sanitizeVideoUrl(thumbnailRaw),
+      duration: normalizeText(candidate.duration) ?? null,
+      uploadDate: normalizeText(candidate.uploadDate) ?? null,
+    };
+
+    if (video.contentUrl || video.embedUrl || video.url) {
+      return video;
+    }
+  }
+
+  return null;
+}
+
+function parseYieldInfo(recipe: Record<string, unknown>): {
+  servings: number;
+  yieldText?: string;
+  yieldQuantity?: number;
+  yieldUnit?: string;
+} {
+  const rawYield = recipe.yieldText ?? recipe.recipeYield ?? recipe.yield ?? recipe.servings;
+  const servings = parseServings(rawYield);
+
+  const explicitQuantity = toFiniteNumber(recipe.yieldQuantity);
+  const explicitUnit = normalizeText(recipe.yieldUnit);
+  const firstText = Array.isArray(rawYield)
+    ? rawYield.map((entry) => normalizeText(entry)).find(Boolean)
+    : normalizeText(rawYield);
+
+  let derivedUnit: string | undefined;
+  if (!explicitUnit && firstText) {
+    const match = firstText.match(/^(?:makes?\s+|about\s+)?\d+(?:\.\d+)?(?:\s*[-–]\s*\d+(?:\.\d+)?)?\s+(.+)$/iu);
+    const candidate = match?.[1]?.trim();
+    if (candidate && !/^servings?$/iu.test(candidate)) {
+      derivedUnit = candidate;
+    }
+  }
+
+  return {
+    servings,
+    ...(firstText ? { yieldText: firstText } : {}),
+    ...(explicitQuantity && explicitQuantity > 0
+      ? { yieldQuantity: explicitQuantity }
+      : firstText
+        ? { yieldQuantity: servings }
+        : {}),
+    ...(explicitUnit ?? derivedUnit ? { yieldUnit: explicitUnit ?? derivedUnit } : {}),
+  };
+}
+
+function normalizeSectionList(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const seen = new Set<string>();
+  const sections: string[] = [];
+  for (const item of value) {
+    const normalized = normalizeText(item);
+    if (!normalized || seen.has(normalized)) continue;
+    seen.add(normalized);
+    sections.push(normalized);
+  }
+  return sections.length > 0 ? sections : undefined;
+}
+
+function deriveInstructionSections(
+  instructions: Recipe['recipeInstructions'],
+): string[] | undefined {
+  if (!instructions) return undefined;
+  const seen = new Set<string>();
+  const sections: string[] = [];
+  for (const step of instructions) {
+    if (typeof step !== 'object' || step === null) continue;
+    const section = normalizeText(step.section ?? step.name);
+    if (section && !seen.has(section)) {
+      seen.add(section);
+      sections.push(section);
+    }
+  }
+  return sections.length > 0 ? sections : undefined;
+}
+
 function normalizeNutrition(value: unknown): NutritionInfo | null {
   if (!isRecord(value)) return null;
   const raw = value as Record<string, unknown>;
@@ -263,6 +455,7 @@ function normalizeNutrition(value: unknown): NutritionInfo | null {
     return null;
   };
 
+  const servingSize = pick('servingSize');
   const info: NutritionInfo = {
     calories: pick('calories'),
     fatContent: pick('fatContent'),
@@ -271,6 +464,7 @@ function normalizeNutrition(value: unknown): NutritionInfo | null {
     fiberContent: pick('fiberContent'),
     sugarContent: pick('sugarContent'),
     sodiumContent: pick('sodiumContent'),
+    ...(servingSize ? { servingSize } : {}),
   };
 
   const hasAny = Object.values(info).some(Boolean);
@@ -290,6 +484,12 @@ function normalizeRecipePayload(
   const cookTime = parseTimeField(recipe.cookTime);
   const totalTime = parseTimeField(recipe.totalTime) ||
     (prepTime || cookTime ? prepTime + cookTime : 0);
+  const yieldInfo = parseYieldInfo(recipe);
+  const recipeInstructions = normalizeInstructions(recipe.recipeInstructions);
+  const ingredientSections = normalizeSectionList(recipe.ingredientSections);
+  const instructionSections = normalizeSectionList(recipe.instructionSections)
+    ?? deriveInstructionSections(recipeInstructions);
+  const video = normalizeVideo(recipe.video);
 
   return {
     name: normalizeText(recipe.name),
@@ -297,10 +497,16 @@ function normalizeRecipePayload(
     prepTime,
     cookTime,
     totalTime,
-    servings: parseServings(recipe.recipeYield ?? recipe.yield ?? recipe.servings),
+    servings: yieldInfo.servings,
+    ...(yieldInfo.yieldText ? { yieldText: yieldInfo.yieldText } : {}),
+    ...(yieldInfo.yieldQuantity ? { yieldQuantity: yieldInfo.yieldQuantity } : {}),
+    ...(yieldInfo.yieldUnit ? { yieldUnit: yieldInfo.yieldUnit } : {}),
+    ...(ingredientSections ? { ingredientSections } : {}),
+    ...(instructionSections ? { instructionSections } : {}),
     recipeIngredient: recipeIngredient.length > 0 ? recipeIngredient : undefined,
-    recipeInstructions: normalizeInstructions(recipe.recipeInstructions),
+    recipeInstructions,
     nutrition: normalizeNutrition(recipe.nutrition),
+    ...(video ? { video } : {}),
     source,
   };
 }
@@ -634,15 +840,22 @@ export const aiRecipeSchema = z.object({
   cookTime: z.number().optional(),
   totalTime: z.number().optional(),
   servings: z.number().optional(),
+  yieldText: z.string().optional(),
+  yieldQuantity: z.number().optional(),
+  yieldUnit: z.string().optional(),
+  ingredientSections: z.array(z.string()).optional(),
+  instructionSections: z.array(z.string()).optional(),
   recipeIngredient: z.array(z.string()).optional(),
   recipeInstructions: z
     .array(
       z.union([
         z.string(),
         z.object({
+          name: z.string().optional(),
+          section: z.string().optional(),
           text: z.string().optional(),
           itemListElement: z
-            .array(z.object({ text: z.string().optional() }))
+            .array(z.object({ text: z.string().optional(), section: z.string().optional() }))
             .optional(),
         }),
       ]),
@@ -657,6 +870,19 @@ export const aiRecipeSchema = z.object({
       fiberContent: z.string().nullish(),
       sugarContent: z.string().nullish(),
       sodiumContent: z.string().nullish(),
+      servingSize: z.string().nullish(),
+    })
+    .nullish(),
+  video: z
+    .object({
+      name: z.string().nullish(),
+      description: z.string().nullish(),
+      url: z.string().nullish(),
+      contentUrl: z.string().nullish(),
+      embedUrl: z.string().nullish(),
+      thumbnailUrl: z.string().nullish(),
+      duration: z.string().nullish(),
+      uploadDate: z.string().nullish(),
     })
     .nullish(),
 });
