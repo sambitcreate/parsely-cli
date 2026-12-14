@@ -26,8 +26,9 @@ if (args.includes('--help') || args.includes('-h')) {
     parsely https://www.simplyrecipes.com/recipes/perfect_guacamole/
 
   The CLI scrapes recipe data using headless Chrome with an
-  AI fallback (OpenAI gpt-4o-mini). Create a .env.local file
-  with OPENAI_API_KEY=your_key to enable the AI fallback.
+  AI fallback (OpenAI gpt-4o-mini). Set OPENAI_API_KEY or add
+  OPENAI_API_KEY=your_key to ~/.config/parsely/.env to enable
+  the AI fallback.
 `);
   process.exit(0);
 }

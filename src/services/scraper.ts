@@ -4,7 +4,7 @@ import OpenAI from 'openai';
 import { z } from 'zod';
 import { constants as fsConstants } from 'node:fs';
 import { access } from 'node:fs/promises';
-import { delimiter, join } from 'node:path';
+import { delimiter, isAbsolute, join } from 'node:path';
 import { isoToMinutes, loadConfig, normalizeRecipeUrl, sanitizeTerminalText } from '../utils/helpers.js';
 
 /* ------------------------------------------------------------------ */
@@ -56,6 +56,12 @@ const PAGE_TIMEOUT_MS = 20_000;
 const NETWORK_IDLE_TIMEOUT_MS = 5_000;
 const AI_TIMEOUT_MS = 30_000;
 const AI_SOURCE_LIMIT = 120_000;
+export const OPENAI_BASE_URL = 'https://api.openai.com/v1';
+
+const STARTUP_BROWSER_ENV_PATHS = [
+  process.env['PUPPETEER_EXECUTABLE_PATH'],
+  process.env['CHROME_PATH'],
+];
 
 /* ------------------------------------------------------------------ */
 /*  JSON-LD helpers                                                    */
@@ -421,12 +427,17 @@ async function findExecutableOnPath(names: string[]): Promise<string | null> {
   return null;
 }
 
-async function findChrome(): Promise<string | null> {
+export async function findChrome(
+  envPaths: ReadonlyArray<string | undefined> = STARTUP_BROWSER_ENV_PATHS,
+): Promise<string | null> {
+  const trustedEnvPaths = envPaths.filter(
+    (candidate): candidate is string =>
+      typeof candidate === 'string' && candidate.length > 0 && isAbsolute(candidate),
+  );
   const candidates = [
-    process.env['PUPPETEER_EXECUTABLE_PATH'],
-    process.env['CHROME_PATH'],
+    ...trustedEnvPaths,
     ...CHROME_PATHS,
-  ].filter((path): path is string => Boolean(path));
+  ];
 
   for (const candidate of candidates) {
     try {
@@ -683,16 +694,23 @@ export function parseAiRecipeResponse(content: string): Record<string, unknown> 
   return result.data as Record<string, unknown>;
 }
 
+export function createOpenAIClient(apiKey: string): OpenAI {
+  return new OpenAI({
+    apiKey,
+    baseURL: OPENAI_BASE_URL,
+  });
+}
+
 async function scrapeWithAI(url: string, pageSource: string, signal?: AbortSignal): Promise<Recipe> {
   throwIfAborted(signal);
   const { openaiApiKey } = loadConfig();
   if (!openaiApiKey || openaiApiKey === 'YOUR_API_KEY_HERE') {
     throw new Error(
-      'OpenAI API key not found. Create a .env.local file with OPENAI_API_KEY=your_key',
+      'OpenAI API key not found. Set OPENAI_API_KEY or add it to ~/.config/parsely/.env',
     );
   }
 
-  const client = new OpenAI({ apiKey: openaiApiKey });
+  const client = createOpenAIClient(openaiApiKey);
   const { signal: timedSignal, cleanup } = createTimedSignal(signal, AI_TIMEOUT_MS);
   let response: Awaited<ReturnType<typeof client.chat.completions.create>>;
 
