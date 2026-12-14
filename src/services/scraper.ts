@@ -5,7 +5,14 @@ import { z } from 'zod';
 import { constants as fsConstants } from 'node:fs';
 import { access } from 'node:fs/promises';
 import { delimiter, isAbsolute, join } from 'node:path';
-import { isoToMinutes, loadConfig, normalizeRecipeUrl, sanitizeTerminalText } from '../utils/helpers.js';
+import {
+  assertSafePublicUrl,
+  isoToMinutes,
+  loadConfig,
+  normalizeRecipeUrl,
+  sanitizeTerminalText,
+} from '../utils/helpers.js';
+import { safePublicFetchWithRedirects, UnsafeRedirectError } from '../utils/ssrf.js';
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                              */
@@ -567,7 +574,7 @@ async function fetchAiSource(url: string, signal?: AbortSignal): Promise<string>
   const { signal: timedSignal, cleanup } = createTimedSignal(signal, PAGE_TIMEOUT_MS);
 
   try {
-    const response = await fetch(url, {
+    const { response } = await safePublicFetchWithRedirects(url, {
       headers: {
         'accept-language': 'en-US,en;q=0.9',
         'user-agent': BROWSER_USER_AGENT,
@@ -576,11 +583,15 @@ async function fetchAiSource(url: string, signal?: AbortSignal): Promise<string>
     });
 
     if (!response.ok) {
+      void response.body?.cancel().catch(() => undefined);
       throw new Error(`Failed to load recipe page for AI fallback (${response.status})`);
     }
 
     return limitAiSource(await response.text());
   } catch (error) {
+    if (error instanceof UnsafeRedirectError) {
+      throw error;
+    }
     if (timedSignal.aborted) {
       throw formatTimeoutError('Timed out loading recipe page for AI fallback', signal);
     }
@@ -606,6 +617,7 @@ async function scrapeWithBrowser(
 
   let browser: Awaited<ReturnType<typeof puppeteer.launch>> | null = null;
   let settledHtml: string | undefined;
+  let blockedNavigationError: UnsafeRedirectError | null = null;
   const onAbort = async () => {
     if (browser) {
       try {
@@ -629,9 +641,60 @@ async function scrapeWithBrowser(
     const page = await browser.newPage();
     await configurePage(page);
 
+    await page.setRequestInterception(true);
+    page.on('request', (request) => {
+      void (async () => {
+        if (signal?.aborted) {
+          try {
+            await request.abort('aborted');
+          } catch {
+            // Ignore teardown errors when aborting.
+          }
+          return;
+        }
+
+        try {
+          await assertSafePublicUrl(request.url(), signal);
+          if (signal?.aborted) {
+            await request.abort('aborted');
+            return;
+          }
+          await request.continue();
+        } catch (error) {
+          if (signal?.aborted || (error instanceof Error && error.name === 'AbortError')) {
+            try {
+              await request.abort('aborted');
+            } catch {
+              // Ignore teardown errors when aborting.
+            }
+            return;
+          }
+
+          if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+            blockedNavigationError ??= new UnsafeRedirectError(
+              error instanceof Error ? error.message : 'Blocked navigation to unsafe URL',
+            );
+          }
+
+          try {
+            await request.abort('blockedbyclient');
+          } catch {
+            // Ignore teardown errors when aborting.
+          }
+        }
+      })();
+    });
+
     onStatus?.({ phase: 'browser', message: 'Loading recipe page…' });
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: PAGE_TIMEOUT_MS });
+    if (blockedNavigationError) {
+      throw blockedNavigationError;
+    }
+
     await page.waitForNetworkIdle({ idleTime: 500, timeout: NETWORK_IDLE_TIMEOUT_MS }).catch(() => undefined);
+    if (blockedNavigationError) {
+      throw blockedNavigationError;
+    }
 
     throwIfAborted(signal);
     const html = await page.content();
@@ -642,6 +705,10 @@ async function scrapeWithBrowser(
         () => !document.documentElement.outerHTML.includes('cf_chl'),
         { timeout: 5_000 },
       ).catch(() => undefined);
+    }
+
+    if (blockedNavigationError) {
+      throw blockedNavigationError;
     }
 
     throwIfAborted(signal);
@@ -655,6 +722,14 @@ async function scrapeWithBrowser(
   } catch (error) {
     if (signal?.aborted || (error instanceof Error && error.name === 'AbortError')) {
       throw createAbortError();
+    }
+
+    if (blockedNavigationError) {
+      throw blockedNavigationError;
+    }
+
+    if (error instanceof UnsafeRedirectError) {
+      throw error;
     }
 
     const failureMessage = isBrowserSandboxError(error)
@@ -831,9 +906,35 @@ export async function scrapeRecipe(
     throw error;
   }
 
+  try {
+    await assertSafePublicUrl(normalizedUrl, signal);
+  } catch (error) {
+    if (signal?.aborted || (error instanceof Error && error.name === 'AbortError')) {
+      throw createAbortError();
+    }
+
+    const message = error instanceof Error ? error.message : 'Unknown error occurred';
+    onStatus({ phase: 'error', message });
+    throw error;
+  }
+
   // Phase 1 – browser scraping
   onStatus({ phase: 'browser', message: 'Launching browser\u2026' });
-  const browserResult = await scrapeWithBrowser(normalizedUrl, onStatus, signal);
+  let browserResult: { recipe: Recipe | null; html?: string };
+  try {
+    browserResult = await scrapeWithBrowser(normalizedUrl, onStatus, signal);
+  } catch (error) {
+    if (signal?.aborted || (error instanceof Error && error.name === 'AbortError')) {
+      throw createAbortError();
+    }
+
+    if (error instanceof UnsafeRedirectError) {
+      onStatus({ phase: 'error', message: error.message });
+      throw error;
+    }
+
+    throw error;
+  }
 
   if (browserResult.recipe && hasUsableBrowserRecipe(browserResult.recipe)) {
     onStatus({ phase: 'done', message: 'Recipe found!', recipe: browserResult.recipe });
@@ -853,6 +954,11 @@ export async function scrapeRecipe(
   } catch (error) {
     if (signal?.aborted || (error instanceof Error && error.name === 'AbortError')) {
       throw createAbortError();
+    }
+
+    if (error instanceof UnsafeRedirectError) {
+      onStatus({ phase: 'error', message: error.message });
+      throw error;
     }
 
     if (browserResult.recipe && hasRecipeContent(browserResult.recipe)) {
