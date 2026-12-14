@@ -1,5 +1,5 @@
-import { config } from 'dotenv';
-import { resolve } from 'path';
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 import net from 'node:net';
 
 const ANSI_ESCAPE_PATTERN =
@@ -38,12 +38,14 @@ export function formatMinutes(mins: number): string {
 }
 
 /**
- * Load environment configuration from .env.local.
+ * Read optional legacy environment configuration.
+ * Plaintext `.env.local` loading is deprecated — authenticate with
+ * `parsely login` or `PARSELY_API_KEY` instead.
  */
-export function loadConfig(): { openaiApiKey?: string } {
-  config({ path: resolve(process.cwd(), '.env.local') });
+export function loadConfig(): { openaiApiKey?: string; parselyApiKey?: string } {
   return {
     openaiApiKey: process.env['OPENAI_API_KEY'],
+    parselyApiKey: process.env['PARSELY_API_KEY'],
   };
 }
 
@@ -62,6 +64,21 @@ export function normalizeRecipeUrl(input: string): string | null {
   if (!trimmed) return null;
 
   if (/^[a-z][a-z\d+.-]*:/i.test(trimmed) && !/^https?:\/\//i.test(trimmed)) {
+    return null;
+  }
+
+  // Never coerce relative/absolute filesystem paths or existing local files to https://.
+  if (
+    trimmed.startsWith('./')
+    || trimmed.startsWith('../')
+    || trimmed.startsWith('/')
+    || trimmed.startsWith('~/')
+    || /^[A-Za-z]:[\\/]/.test(trimmed)
+  ) {
+    return null;
+  }
+
+  if (!/^https?:\/\//i.test(trimmed) && existsSync(resolve(process.cwd(), trimmed))) {
     return null;
   }
 

@@ -48,14 +48,14 @@ function getStepState(
     return 'complete';
   }
 
-  if (phase === 'display' && recipe?.source === 'ai') {
+  if (phase === 'display' && (recipe?.source === 'ai' || recipe?.source === 'cloud' || recipe?.source === 'cookbook')) {
     return 'complete';
   }
 
   const activePhase = status?.phase;
 
   if (step === 'browser') {
-    if (activePhase === 'browser') return 'active';
+    if (activePhase === 'browser' || activePhase === 'cloud') return 'active';
     if (activePhase === 'parsing' || activePhase === 'ai' || activePhase === 'done' || activePhase === 'error') {
       return 'complete';
     }
