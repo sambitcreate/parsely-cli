@@ -204,7 +204,8 @@ test('normalizeAiRecipe keeps only supported recipe fields', () => {
     prepTime: 15,
     cookTime: 0,
     totalTime: 15,
-    servings: 4,
+    servings: null,
+    imageUrl: null,
     recipeIngredient: ['1 onion', '2 tbsp oil'],
     recipeInstructions: [{ itemListElement: [{ text: 'Saute the onion.' }, { text: 'Add the spices.' }] }],
     nutrition: null,
@@ -312,4 +313,126 @@ test('parseAiRecipeResponse tolerates unknown extra keys from model drift', () =
   );
 
   assert.equal((parsed as { name: string }).name, 'Cookies');
+});
+
+test('extractRecipeFromHtml resolves @graph @id images, upgrades public http to https, and preserves localhost http', () => {
+  const recipe = extractRecipeFromHtml(
+    `<html><head>
+      <script type="application/ld+json">${JSON.stringify({
+        '@context': 'https://schema.org',
+        '@graph': [
+          {
+            '@type': 'ImageObject',
+            '@id': 'https://example.com/noodles/#img',
+            url: 'http://cdn.example.com/noodles.jpg',
+          },
+          {
+            '@type': 'Recipe',
+            name: 'Garlic Noodles',
+            image: { '@id': 'https://example.com/noodles/#img' },
+            recipeIngredient: ['8 oz noodles', '4 cloves garlic'],
+            recipeInstructions: ['Boil noodles.', 'Toss with garlic butter.'],
+          },
+        ],
+      })}</script>
+    </head></html>`,
+    'https://example.com/noodles',
+  );
+
+  assert.equal(recipe?.imageUrl, 'https://cdn.example.com/noodles.jpg');
+  assert.equal(recipe?.servings, null);
+
+  const localRecipe = extractRecipeFromHtml(
+    `<html><head>
+      <script type="application/ld+json">${JSON.stringify({
+        '@context': 'https://schema.org',
+        '@type': 'Recipe',
+        name: 'Local Test',
+        image: 'http://localhost:3000/test.jpg',
+        recipeYield: '1200 x 800',
+        recipeIngredient: ['1 cup water'],
+        recipeInstructions: ['Boil water.'],
+      })}</script>
+    </head></html>`,
+    'http://localhost:3000/recipe',
+  );
+
+  assert.equal(localRecipe?.imageUrl, 'http://localhost:3000/test.jpg');
+  assert.equal(localRecipe?.servings, null);
+});
+
+test('extractRecipeFromHtml ignores cyclic @id images and falls back to og:image', () => {
+  const recipe = extractRecipeFromHtml(
+    `<html><head>
+      <meta property="og:image" content="http://cdn.example.com/og-soup.jpg" />
+      <script type="application/ld+json">${JSON.stringify({
+        '@context': 'https://schema.org',
+        '@graph': [
+          { '@type': 'ImageObject', '@id': '#a', url: { '@id': '#b' } },
+          { '@type': 'ImageObject', '@id': '#b', url: { '@id': '#a' } },
+          {
+            '@type': 'Recipe',
+            name: 'Tomato Soup',
+            image: { '@id': '#a' },
+            recipeIngredient: ['4 tomatoes', '1 onion'],
+            recipeInstructions: ['Roast tomatoes.', 'Blend smooth.'],
+          },
+        ],
+      })}</script>
+    </head></html>`,
+    'https://example.com/tomato-soup',
+  );
+
+  assert.equal(recipe?.imageUrl, 'https://cdn.example.com/og-soup.jpg');
+});
+
+test('findRecipeJson scores multi-block JSON-LD candidates and rejects tied non-URL recipes', () => {
+  const winner = findRecipeJson(
+    [
+      JSON.stringify({
+        '@context': 'https://schema.org',
+        '@type': 'Recipe',
+        name: 'Pad Kra Pao',
+        url: 'https://example.com/pad-kra-pao',
+        recipeIngredient: ['1 lb chicken'],
+        recipeInstructions: ['Cook.'],
+      }),
+      JSON.stringify({
+        '@context': 'https://schema.org',
+        '@type': 'Recipe',
+        name: 'Pad Kra Pao',
+        prepTime: 'PT10M',
+        cookTime: 'PT15M',
+        recipeYield: '4 servings',
+        image: 'https://cdn.example.com/pad-kra-pao.jpg',
+        recipeIngredient: ['1 lb chicken', '2 tbsp soy sauce', '1 cup basil'],
+        recipeInstructions: ['Fry garlic.', 'Add chicken and sauce.', 'Toss in basil.'],
+      }),
+    ],
+    'https://example.com/pad-kra-pao',
+  );
+
+  assert.equal(winner?.recipeYield, '4 servings');
+
+  const tied = findRecipeJson(
+    [
+      JSON.stringify({
+        '@context': 'https://schema.org',
+        '@type': 'Recipe',
+        name: 'Recipe A',
+        recipeIngredient: ['1 cup flour', '1 egg'],
+        recipeInstructions: ['Mix.', 'Bake.'],
+      }),
+      JSON.stringify({
+        '@context': 'https://schema.org',
+        '@type': 'Recipe',
+        name: 'Recipe B',
+        recipeIngredient: ['1 cup oats', '1 banana'],
+        recipeInstructions: ['Mash.', 'Bake.'],
+      }),
+    ],
+    'https://example.com/collection',
+  );
+
+  assert.equal(tied, null);
 });
