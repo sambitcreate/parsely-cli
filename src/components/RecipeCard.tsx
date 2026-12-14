@@ -13,32 +13,51 @@ interface RecipeCardProps {
   sourceUrl?: string;
 }
 
-function extractInstructions(recipe: Recipe): string[] {
+interface DisplayInstruction {
+  text: string;
+  section?: string;
+}
+
+function extractInstructions(recipe: Recipe): DisplayInstruction[] {
   const raw = recipe.recipeInstructions;
   if (!raw) return [];
 
-  const steps: string[] = [];
+  const steps: DisplayInstruction[] = [];
   if (Array.isArray(raw)) {
     for (const step of raw) {
       if (typeof step === 'string') {
-        steps.push(step);
+        steps.push({ text: step });
       } else if (typeof step === 'object' && step !== null) {
+        const section = step.section ?? step.name;
         if ('text' in step && step.text) {
-          steps.push(step.text);
+          steps.push({ text: step.text, ...(section ? { section } : {}) });
         }
 
         if ('itemListElement' in step && Array.isArray(step.itemListElement)) {
           for (const sub of step.itemListElement) {
-            if (sub.text) steps.push(sub.text);
+            if (sub.text) {
+              const subSection = sub.section ?? section;
+              steps.push({ text: sub.text, ...(subSection ? { section: subSection } : {}) });
+            }
           }
         }
       }
     }
   } else {
-    steps.push(String(raw));
+    steps.push({ text: String(raw) });
   }
 
   return steps;
+}
+
+function formatYieldValue(recipe: Recipe): string {
+  const unit = recipe.yieldUnit?.trim();
+  if (unit) return `${recipe.servings} ${unit}`;
+  return `${recipe.servings} ${recipe.servings === 1 ? 'serving' : 'servings'}`;
+}
+
+function getVideoUrl(recipe: Recipe): string | null {
+  return recipe.video?.contentUrl ?? recipe.video?.embedUrl ?? recipe.video?.url ?? null;
 }
 
 function formatTimeValue(minutes: number): string {
@@ -199,7 +218,8 @@ function buildCompactBodyLines(
   sourceLabel: string,
   contentWidth: number,
   ingredients: string[],
-  instructions: string[],
+  instructions: DisplayInstruction[],
+  videoUrl: string | null,
 ): string[] {
   const lines: string[] = [];
 
@@ -223,14 +243,22 @@ function buildCompactBodyLines(
   if (instructions.length === 0) {
     lines.push('No instructions were detected.');
   } else {
+    let lastSection: string | undefined;
     instructions.forEach((step, index) => {
+      if (step.section && step.section !== lastSection) {
+        lines.push(...wrapText(step.section.toUpperCase(), contentWidth));
+        lastSection = step.section;
+      }
       const marker = `${String(index + 1).padStart(2, '0')} `;
-      lines.push(...wrapText(step, contentWidth, marker, '   '));
+      lines.push(...wrapText(step.text, contentWidth, marker, '   '));
       lines.push('');
     });
   }
 
   lines.push('');
+  if (videoUrl) {
+    lines.push(...wrapText(`Video: ${videoUrl}`, contentWidth));
+  }
   lines.push(...wrapText(`${sourceLabel}  ${theme.symbols.dot}  ${sourceHost}`, contentWidth));
   lines.push(...wrapText('View original recipe', contentWidth));
 
@@ -262,9 +290,11 @@ function clamp(value: number, min: number, max: number): number {
 export function RecipeCard({ recipe, width, height, sourceUrl }: RecipeCardProps) {
   const [scrollOffset, setScrollOffset] = useState(0);
   const instructions = extractInstructions(recipe);
+  const instructionTexts = instructions.map((step) => step.text);
   const ingredients = recipe.recipeIngredient ?? [];
   const ingredientKeys = buildOccurrenceKeys(ingredients);
-  const instructionKeys = buildOccurrenceKeys(instructions);
+  const instructionKeys = buildOccurrenceKeys(instructionTexts);
+  const videoUrl = getVideoUrl(recipe);
   const sourceHost = getUrlHost(sourceUrl) || 'original page';
   const sourceLabel = recipe.source === 'browser' ? 'Page schema' : 'AI rescue';
   const constrained = shouldUseCompactRecipeLayout({
@@ -272,7 +302,7 @@ export function RecipeCard({ recipe, width, height, sourceUrl }: RecipeCardProps
     height,
     recipe,
     ingredients,
-    instructions,
+    instructions: instructionTexts,
   });
 
   const compactContentWidth = Math.max(12, width - 4);
@@ -283,6 +313,7 @@ export function RecipeCard({ recipe, width, height, sourceUrl }: RecipeCardProps
     compactContentWidth,
     ingredients,
     instructions,
+    videoUrl,
   );
   const compactBodyHeight = Math.max(4, height - compactHeaderLines.length - 2);
   const maxScroll = Math.max(0, compactBodyLines.length - compactBodyHeight);
@@ -513,18 +544,32 @@ export function RecipeCard({ recipe, width, height, sourceUrl }: RecipeCardProps
 
               <Box flexDirection="column" width={splitContent ? '62%' : '100%'}>
                 {instructions.length > 0 ? (
-                  instructions.map((step, index) => (
-                    <Box key={instructionKeys[index]} marginBottom={1} flexDirection="row">
-                      <Box width={4}>
-                        <Text color={theme.colors.recipeBorder} bold>
-                          {String(index + 1).padStart(2, '0')}
-                        </Text>
+                  instructions.map((step, index) => {
+                    const showSectionHeading = Boolean(
+                      step.section && (index === 0 || instructions[index - 1]?.section !== step.section),
+                    );
+                    return (
+                      <Box key={instructionKeys[index]} flexDirection="column">
+                        {showSectionHeading && (
+                          <Box marginBottom={1} marginTop={index > 0 ? 1 : 0}>
+                            <Text color={theme.colors.recipeBorder} bold>
+                              {step.section}
+                            </Text>
+                          </Box>
+                        )}
+                        <Box marginBottom={1} flexDirection="row">
+                          <Box width={4}>
+                            <Text color={theme.colors.recipeBorder} bold>
+                              {String(index + 1).padStart(2, '0')}
+                            </Text>
+                          </Box>
+                          <Text color={theme.colors.recipeSubtle} wrap="wrap">
+                            {step.text}
+                          </Text>
+                        </Box>
                       </Box>
-                      <Text color={theme.colors.recipeSubtle} wrap="wrap">
-                        {step}
-                      </Text>
-                    </Box>
-                  ))
+                    );
+                  })
                 ) : (
                   <Text color={theme.colors.recipeMuted}>
                     No instructions were detected.
@@ -537,12 +582,21 @@ export function RecipeCard({ recipe, width, height, sourceUrl }: RecipeCardProps
           <Box flexDirection="column" width={sidebarWidth} minWidth={wide ? 30 : undefined} marginTop={wide ? 2 : 0}>
             <SidebarCard title="Servings">
               <Text color={theme.colors.recipeText} bold>
-                {recipe.servings}
+                {formatYieldValue(recipe)}
               </Text>
             </SidebarCard>
 
+            {videoUrl && (
+              <SidebarCard title="Video">
+                <Text color={theme.colors.recipeText} wrap="wrap">
+                  {videoUrl}
+                </Text>
+              </SidebarCard>
+            )}
+
             {recipe.nutrition && (
               <SidebarCard title="Nutrition">
+                {recipe.nutrition.servingSize && <DetailStack label="Serving Size" value={recipe.nutrition.servingSize} />}
                 {recipe.nutrition.calories && <DetailStack label="Calories" value={recipe.nutrition.calories} />}
                 {recipe.nutrition.fatContent && <DetailStack label="Fat" value={recipe.nutrition.fatContent} />}
                 {recipe.nutrition.proteinContent && <DetailStack label="Protein" value={recipe.nutrition.proteinContent} />}
