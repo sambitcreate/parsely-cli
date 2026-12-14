@@ -10,6 +10,8 @@ interface LoadingScreenProps {
 
 export function getLoadingCopy(status?: ScrapeStatus | null): string {
   switch (status?.phase) {
+    case 'cloud':
+      return 'Parsing with Parsely cloud...';
     case 'parsing':
       return 'Preparing recipe...';
     case 'ai':
