@@ -6,6 +6,11 @@ import { constants as fsConstants } from 'node:fs';
 import { access } from 'node:fs/promises';
 import { delimiter, join } from 'node:path';
 import { isoToMinutes, loadConfig, normalizeRecipeUrl, sanitizeTerminalText } from '../utils/helpers.js';
+import {
+  detectSocialVideoPlatform,
+  extractSocialMetadataFromHtml,
+  formatSocialVideoFallbackMessage,
+} from '../utils/social-video.js';
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                              */
@@ -758,8 +763,15 @@ export async function scrapeRecipe(
     throw error;
   }
 
+  const socialPlatform = detectSocialVideoPlatform(normalizedUrl);
+
   // Phase 1 – browser scraping
-  onStatus({ phase: 'browser', message: 'Launching browser\u2026' });
+  onStatus({
+    phase: 'browser',
+    message: socialPlatform
+      ? `Loading ${socialPlatform} recipe post\u2026`
+      : 'Launching browser\u2026',
+  });
   const browserResult = await scrapeWithBrowser(normalizedUrl, onStatus, signal);
 
   if (browserResult.recipe && hasUsableBrowserRecipe(browserResult.recipe)) {
@@ -771,9 +783,13 @@ export async function scrapeRecipe(
   onStatus({ phase: 'ai', message: 'Falling back to AI scraper\u2026' });
 
   try {
-    const pageSource = browserResult.html && browserResult.html.trim()
-      ? limitAiSource(browserResult.html)
+    const rawHtml = browserResult.html && browserResult.html.trim()
+      ? browserResult.html
       : await fetchAiSource(normalizedUrl, signal);
+    const socialSignals = socialPlatform ? extractSocialMetadataFromHtml(rawHtml) : '';
+    const pageSource = socialSignals
+      ? limitAiSource(`${socialSignals}\n\n${rawHtml}`)
+      : limitAiSource(rawHtml);
     const aiResult = await scrapeWithAI(normalizedUrl, pageSource, signal);
     onStatus({ phase: 'done', message: 'Recipe extracted via AI!', recipe: aiResult });
     return aiResult;
@@ -789,6 +805,12 @@ export async function scrapeRecipe(
         recipe: browserResult.recipe,
       });
       return browserResult.recipe;
+    }
+
+    if (socialPlatform) {
+      const guidance = formatSocialVideoFallbackMessage(socialPlatform);
+      onStatus({ phase: 'error', message: guidance });
+      throw new Error(guidance);
     }
 
     const message = error instanceof Error ? error.message : 'Unknown error occurred';
