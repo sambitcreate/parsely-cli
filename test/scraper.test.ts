@@ -157,6 +157,48 @@ test('extractRecipeFromHtml normalizes encoded schema text', () => {
   ]);
 });
 
+test('extractRecipeFromHtml tidies plugin parentheses, leading commas, and WPRM scale markers', () => {
+  const recipe = extractRecipeFromHtml(`
+    <html>
+      <head>
+        <script type="application/ld+json">
+          {
+            "@context": "https://schema.org",
+            "@type": "Recipe",
+            "name": "Chicken Tikka Masala ((Classic))",
+            "recipeIngredient": [
+              "1/2 cup butter ((100g), room temperature)",
+              "1 onion (, divided)",
+              "1x - 2 tbsp ghee",
+              "2x - 1 cup heavy cream",
+              "3x - 6 cloves garlic ((finely minced))",
+              "1 cup milk (whole))",
+              "1 roasted gram (or peanuts (or coconut))"
+            ],
+            "recipeInstructions": [
+              "1x - Add butter ((100g), softened) and stir (, gently))."
+            ]
+          }
+        </script>
+      </head>
+    </html>
+  `);
+
+  assert.equal(recipe?.name, 'Chicken Tikka Masala (Classic)');
+  assert.deepEqual(recipe?.recipeIngredient, [
+    '1/2 cup butter (100g), room temperature',
+    '1 onion (divided)',
+    '2 tbsp ghee',
+    '1 cup heavy cream',
+    '6 cloves garlic (finely minced)',
+    '1 cup milk (whole)',
+    '1 roasted gram (or peanuts (or coconut))',
+  ]);
+  assert.deepEqual(recipe?.recipeInstructions, [
+    'Add butter (100g), softened and stir (gently).',
+  ]);
+});
+
 test('extractRecipeFromHtml strips terminal escape sequences from schema text', () => {
   const recipe = extractRecipeFromHtml(`
     <html>

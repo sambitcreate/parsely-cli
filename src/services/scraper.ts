@@ -128,6 +128,76 @@ export function containsBrowserChallenge(html: string): boolean {
     html.includes('cf-mitigated');
 }
 
+const SPACE_AFTER_OPEN = /\(\s+/g;
+const SPACE_BEFORE_CLOSE = /(\S)\s+\)/g;
+const LEADING_COMMA_AFTER_OPEN = /\(,\s*(?:,\s*)*/g;
+const SCALE_MARKER = /\b[123]x\s*[-–—]\s*/gi;
+const EMPTY_BEFORE_BREAK = /[ \t]?\(\s*\)(?=[\s,.;:!?)]|$)/g;
+const EMPTY_PARENTHESES = /\(\s*\)/g;
+const MAX_COLLAPSE_PASSES = 8;
+
+function unwrapOuterDoubledAndDropUnmatchedClose(text: string): string {
+  const stack: number[] = [];
+  const remove = new Uint8Array(text.length);
+  let changed = false;
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text.charCodeAt(i);
+    if (ch === 40) {
+      stack.push(i);
+    } else if (ch === 41) {
+      if (stack.length === 0) {
+        remove[i] = 1;
+        changed = true;
+      } else {
+        const openIdx = stack.pop()!;
+        if (openIdx + 1 < text.length && text.charCodeAt(openIdx + 1) === 40) {
+          remove[openIdx] = 1;
+          remove[i] = 1;
+          changed = true;
+        }
+      }
+    }
+  }
+
+  if (!changed) return text;
+
+  const parts: string[] = [];
+  let segmentStart = 0;
+  for (let i = 0; i < text.length; i++) {
+    if (remove[i] === 1) {
+      if (i > segmentStart) parts.push(text.slice(segmentStart, i));
+      segmentStart = i + 1;
+    }
+  }
+  if (segmentStart < text.length) parts.push(text.slice(segmentStart));
+  return parts.join('');
+}
+
+export function tidyRecipeParentheses(text: string): string {
+  const hasParen = text.includes('(') || text.includes(')');
+  const hasScaleMarker = SCALE_MARKER.test(text);
+  SCALE_MARKER.lastIndex = 0;
+  if (!hasParen && !hasScaleMarker) return text;
+
+  let tidied = hasScaleMarker ? text.replace(SCALE_MARKER, '') : text;
+
+  for (let pass = 0; pass < MAX_COLLAPSE_PASSES; pass++) {
+    let next = tidied
+      .replace(SPACE_AFTER_OPEN, '(')
+      .replace(SPACE_BEFORE_CLOSE, '$1)')
+      .replace(LEADING_COMMA_AFTER_OPEN, '(');
+    next = unwrapOuterDoubledAndDropUnmatchedClose(next);
+    next = next
+      .replace(EMPTY_BEFORE_BREAK, '')
+      .replace(EMPTY_PARENTHESES, ' ');
+    if (next === tidied) break;
+    tidied = next;
+  }
+
+  return tidied.replace(/ {2,}/g, ' ').trim();
+}
+
 function normalizeText(value: unknown): string | undefined {
   if (typeof value !== 'string') {
     return undefined;
@@ -139,7 +209,7 @@ function normalizeText(value: unknown): string | undefined {
   }
 
   const $ = cheerio.load(`<body>${sanitizeTerminalText(trimmed)}</body>`);
-  const text = $('body').text().replace(/\s+/g, ' ').trim();
+  const text = tidyRecipeParentheses($('body').text().replace(/\s+/g, ' ').trim());
   return text || undefined;
 }
 
