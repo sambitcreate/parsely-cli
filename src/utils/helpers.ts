@@ -1,5 +1,7 @@
-import { existsSync } from 'node:fs';
-import { resolve } from 'node:path';
+import { parse as parseDotenv } from 'dotenv';
+import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { isAbsolute, join, resolve } from 'node:path';
 import net from 'node:net';
 
 const ANSI_ESCAPE_PATTERN =
@@ -37,15 +39,41 @@ export function formatMinutes(mins: number): string {
   return m > 0 ? `${h}h ${m}m` : `${h}h`;
 }
 
+function resolveUserConfigPath(): string {
+  const xdgConfigHome = process.env['XDG_CONFIG_HOME']?.trim();
+  const baseDir =
+    xdgConfigHome && isAbsolute(xdgConfigHome)
+      ? xdgConfigHome
+      : join(homedir(), '.config');
+
+  return join(baseDir, 'parsely', '.env');
+}
+
 /**
- * Read optional legacy environment configuration.
- * Plaintext `.env.local` loading is deprecated — authenticate with
- * `parsely login` or `PARSELY_API_KEY` instead.
+ * Load allowlisted OpenAI configuration without mutating process.env.
+ * Checks process.env.OPENAI_API_KEY first, then falls back to reading only
+ * OPENAI_API_KEY from $XDG_CONFIG_HOME/parsely/.env or ~/.config/parsely/.env.
  */
-export function loadConfig(): { openaiApiKey?: string; parselyApiKey?: string } {
+export function loadConfig(): { openaiApiKey?: string } {
+  const envApiKey = process.env['OPENAI_API_KEY'];
+  if (envApiKey) {
+    return {
+      openaiApiKey: envApiKey,
+    };
+  }
+
+  let raw: string;
+  try {
+    raw = readFileSync(resolveUserConfigPath(), 'utf8');
+  } catch {
+    return {
+      openaiApiKey: undefined,
+    };
+  }
+
+  const parsed = parseDotenv(raw);
   return {
-    openaiApiKey: process.env['OPENAI_API_KEY'],
-    parselyApiKey: process.env['PARSELY_API_KEY'],
+    openaiApiKey: parsed['OPENAI_API_KEY'] || undefined,
   };
 }
 

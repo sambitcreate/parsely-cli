@@ -50,13 +50,15 @@ OPENAI_API_KEY=$(pass show openai/api_key) parsely <url>
 OPENAI_API_KEY=$(security find-generic-password -a "$USER" -s openai_api_key -w) parsely <url>
 ```
 
-### `.env.local` (discouraged)
+### User config file (`~/.config/parsely/.env`)
 
-For quick local development Parsely will read `.env.local` if it exists. This file is `.gitignore`d, but it is still exposed to any process with filesystem access and to backup/sync tools (Time Machine, iCloud Drive, Dropbox). If you must use it:
+If `OPENAI_API_KEY` is not set in your shell environment, Parsely checks `~/.config/parsely/.env` (or `$XDG_CONFIG_HOME/parsely/.env` when `XDG_CONFIG_HOME` is set) and reads only `OPENAI_API_KEY`. Parsely never loads `.env.local` from the current working directory.
 
-1. Treat the key as already-leaked — rotate it regularly at [platform.openai.com/api-keys](https://platform.openai.com/api-keys).
-2. Consider installing a secret scanner like [`gitleaks`](https://github.com/gitleaks/gitleaks) or [`detect-secrets`](https://github.com/Yelp/detect-secrets) as a pre-commit hook so `.env*` files can never be staged.
-3. Delete the file when you're done with a development session.
+Because flat files on disk are still exposed to any process with filesystem access and to backup/sync tools (Time Machine, iCloud Drive, Dropbox), prefer a secret manager when possible. If you use `~/.config/parsely/.env`:
+
+1. Restrict permissions with `chmod 600 ~/.config/parsely/.env`.
+2. Rotate the key regularly at [platform.openai.com/api-keys](https://platform.openai.com/api-keys).
+3. Remove the file if you switch to injecting `OPENAI_API_KEY` from a secret manager.
 
 Optional terminal tuning:
 

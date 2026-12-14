@@ -39,7 +39,8 @@ const HELP_TEXT = `
   AUTHENTICATION
     Run \`parsely login\` to store a personal Parsely API key (parsely_mcp_v1_...),
     or set the PARSELY_API_KEY environment variable.
-    Unauthenticated public URLs fall back to local structured HTML/JSON-LD extraction.
+    Unauthenticated public URLs fall back to local structured HTML/JSON-LD extraction,
+    then to OpenAI when OPENAI_API_KEY is set (or stored in ~/.config/parsely/.env).
 
   TUI SHORTCUTS
     s       Save displayed recipe to your Parsely cookbook

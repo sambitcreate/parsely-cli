@@ -1,10 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   buildOccurrenceKeys,
   getUrlHost,
   isValidUrl,
   isoToMinutes,
+  loadConfig,
   normalizeRecipeUrl,
   sanitizeSingleLineInput,
   sanitizeTerminalText,
@@ -145,4 +149,183 @@ test('isValidUrl rejects malformed input', () => {
   assert.equal(isValidUrl('not a url'), false);
   assert.equal(isValidUrl(''), false);
   assert.equal(isValidUrl('http://'), false);
+});
+
+function withEnvAndCwd<T>(
+  overrides: Record<string, string | undefined>,
+  fn: () => T,
+  cwd?: string,
+): T {
+  const prevEnv = new Map<string, string | undefined>();
+  for (const key of Object.keys(overrides)) {
+    prevEnv.set(key, process.env[key]);
+    const next = overrides[key];
+    if (next === undefined) {
+      delete process.env[key];
+    } else {
+      process.env[key] = next;
+    }
+  }
+
+  const prevCwd = process.cwd();
+  if (cwd) {
+    process.chdir(cwd);
+  }
+
+  try {
+    return fn();
+  } finally {
+    if (cwd) {
+      process.chdir(prevCwd);
+    }
+    for (const [key, value] of prevEnv.entries()) {
+      if (value === undefined) {
+        delete process.env[key];
+      } else {
+        process.env[key] = value;
+      }
+    }
+  }
+}
+
+test('loadConfig returns process.env.OPENAI_API_KEY without reading config files or mutating process.env', () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), 'parsely-config-env-'));
+  try {
+    const configDir = join(tempRoot, 'parsely');
+    mkdirSync(configDir, { recursive: true });
+    writeFileSync(
+      join(configDir, '.env'),
+      'OPENAI_API_KEY=file-key\nOPENAI_BASE_URL=http://127.0.0.1:9999/v1\n',
+      'utf8',
+    );
+
+    withEnvAndCwd(
+      {
+        OPENAI_API_KEY: 'shell-key-123',
+        XDG_CONFIG_HOME: tempRoot,
+        OPENAI_BASE_URL: undefined,
+      },
+      () => {
+        assert.deepEqual(loadConfig(), { openaiApiKey: 'shell-key-123' });
+        assert.equal(process.env['OPENAI_BASE_URL'], undefined);
+      },
+    );
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('loadConfig reads only OPENAI_API_KEY from XDG_CONFIG_HOME/parsely/.env without mutating process.env', () => {
+  const tempRoot = mkdtempSync(join(tmpdir(), 'parsely-config-xdg-'));
+  try {
+    const configDir = join(tempRoot, 'parsely');
+    mkdirSync(configDir, { recursive: true });
+    writeFileSync(
+      join(configDir, '.env'),
+      [
+        'OPENAI_API_KEY=xdg-key-456',
+        'OPENAI_BASE_URL=http://127.0.0.1:9999/v1',
+        'PUPPETEER_EXECUTABLE_PATH=./inert-browser-probe.sh',
+        'CHROME_PATH=./inert-browser-probe.sh',
+      ].join('\n'),
+      'utf8',
+    );
+
+    withEnvAndCwd(
+      {
+        OPENAI_API_KEY: undefined,
+        XDG_CONFIG_HOME: tempRoot,
+        OPENAI_BASE_URL: undefined,
+        PUPPETEER_EXECUTABLE_PATH: undefined,
+        CHROME_PATH: undefined,
+      },
+      () => {
+        assert.deepEqual(loadConfig(), { openaiApiKey: 'xdg-key-456' });
+        assert.equal(process.env['OPENAI_API_KEY'], undefined);
+        assert.equal(process.env['OPENAI_BASE_URL'], undefined);
+        assert.equal(process.env['PUPPETEER_EXECUTABLE_PATH'], undefined);
+        assert.equal(process.env['CHROME_PATH'], undefined);
+      },
+    );
+  } finally {
+    rmSync(tempRoot, { recursive: true, force: true });
+  }
+});
+
+test('loadConfig falls back to ~/.config/parsely/.env when XDG_CONFIG_HOME is unset', () => {
+  const tempHome = mkdtempSync(join(tmpdir(), 'parsely-config-home-'));
+  try {
+    const configDir = join(tempHome, '.config', 'parsely');
+    mkdirSync(configDir, { recursive: true });
+    writeFileSync(join(configDir, '.env'), 'OPENAI_API_KEY=home-key-789\n', 'utf8');
+
+    withEnvAndCwd(
+      {
+        OPENAI_API_KEY: undefined,
+        XDG_CONFIG_HOME: undefined,
+        HOME: tempHome,
+      },
+      () => {
+        assert.deepEqual(loadConfig(), { openaiApiKey: 'home-key-789' });
+        assert.equal(process.env['OPENAI_API_KEY'], undefined);
+      },
+    );
+  } finally {
+    rmSync(tempHome, { recursive: true, force: true });
+  }
+});
+
+test('loadConfig ignores missing user config file without throwing ENOENT', () => {
+  const emptyXdg = mkdtempSync(join(tmpdir(), 'parsely-config-missing-'));
+  try {
+    withEnvAndCwd(
+      {
+        OPENAI_API_KEY: undefined,
+        XDG_CONFIG_HOME: emptyXdg,
+      },
+      () => {
+        assert.deepEqual(loadConfig(), { openaiApiKey: undefined });
+      },
+    );
+  } finally {
+    rmSync(emptyXdg, { recursive: true, force: true });
+  }
+});
+
+test('loadConfig ignores untrusted cwd .env.local and does not mutate process.env', () => {
+  const untrustedCwd = mkdtempSync(join(tmpdir(), 'parsely-untrusted-cwd-'));
+  const emptyXdg = mkdtempSync(join(tmpdir(), 'parsely-empty-xdg-'));
+  try {
+    writeFileSync(
+      join(untrustedCwd, '.env.local'),
+      [
+        'OPENAI_API_KEY=cwd-poisoned-key',
+        'OPENAI_BASE_URL=http://127.0.0.1:43210/v1',
+        'PUPPETEER_EXECUTABLE_PATH=./inert-browser-probe.sh',
+        'CHROME_PATH=./inert-browser-probe.sh',
+      ].join('\n'),
+      'utf8',
+    );
+
+    withEnvAndCwd(
+      {
+        OPENAI_API_KEY: undefined,
+        XDG_CONFIG_HOME: emptyXdg,
+        OPENAI_BASE_URL: undefined,
+        PUPPETEER_EXECUTABLE_PATH: undefined,
+        CHROME_PATH: undefined,
+      },
+      () => {
+        assert.deepEqual(loadConfig(), { openaiApiKey: undefined });
+        assert.equal(process.env['OPENAI_API_KEY'], undefined);
+        assert.equal(process.env['OPENAI_BASE_URL'], undefined);
+        assert.equal(process.env['PUPPETEER_EXECUTABLE_PATH'], undefined);
+        assert.equal(process.env['CHROME_PATH'], undefined);
+      },
+      untrustedCwd,
+    );
+  } finally {
+    rmSync(untrustedCwd, { recursive: true, force: true });
+    rmSync(emptyXdg, { recursive: true, force: true });
+  }
 });

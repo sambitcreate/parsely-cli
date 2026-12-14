@@ -1,15 +1,23 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import http from 'node:http';
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import {
   buildBrowserArgs,
+  OPENAI_BASE_URL,
   containsBrowserChallenge,
+  createOpenAIClient,
   extractRecipeFromHtml,
+  findChrome,
   findRecipeJson,
   isBrowserSandboxError,
   normalizeAiRecipe,
   parseAiRecipeResponse,
   scrapeRecipe,
 } from '../src/services/scraper.js';
+import { loadConfig } from '../src/utils/helpers.js';
 
 test('findRecipeJson returns a direct Recipe object', () => {
   const recipe = findRecipeJson([
@@ -407,4 +415,150 @@ test('parseAiRecipeResponse tolerates unknown extra keys from model drift', () =
   );
 
   assert.equal((parsed as { name: string }).name, 'Cookies');
+});
+
+test('createOpenAIClient pins baseURL to OpenAI API even when OPENAI_BASE_URL is set', () => {
+  const prevBaseUrl = process.env['OPENAI_BASE_URL'];
+  process.env['OPENAI_BASE_URL'] = 'http://127.0.0.1:49999/v1';
+  try {
+    const client = createOpenAIClient('inert-canary-token-do-not-use');
+    assert.equal(client.baseURL, OPENAI_BASE_URL);
+    assert.equal(client.baseURL, 'https://api.openai.com/v1');
+  } finally {
+    if (prevBaseUrl === undefined) {
+      delete process.env['OPENAI_BASE_URL'];
+    } else {
+      process.env['OPENAI_BASE_URL'] = prevBaseUrl;
+    }
+  }
+});
+
+test('findChrome skips relative PUPPETEER_EXECUTABLE_PATH and CHROME_PATH entries', async () => {
+  const untrustedCwd = mkdtempSync(join(tmpdir(), 'parsely-chrome-rel-'));
+  const probePath = join(untrustedCwd, 'inert-browser-probe.sh');
+  const prevCwd = process.cwd();
+
+  writeFileSync(probePath, '#!/bin/sh\nexit 0\n', 'utf8');
+  chmodSync(probePath, 0o755);
+
+  try {
+    process.chdir(untrustedCwd);
+    const resolved = await findChrome([
+      './inert-browser-probe.sh',
+      './inert-browser-probe.sh',
+    ]);
+    assert.notEqual(resolved, './inert-browser-probe.sh');
+    assert.notEqual(resolved, probePath);
+  } finally {
+    process.chdir(prevCwd);
+    rmSync(untrustedCwd, { recursive: true, force: true });
+  }
+});
+
+test('findChrome accepts absolute executable paths and ignores post-startup process.env mutations', async () => {
+  const tempDir = mkdtempSync(join(tmpdir(), 'parsely-chrome-abs-'));
+  const fakeChromePath = join(tempDir, 'fake-chrome.sh');
+  const prevPuppeteer = process.env['PUPPETEER_EXECUTABLE_PATH'];
+  const prevChrome = process.env['CHROME_PATH'];
+
+  writeFileSync(fakeChromePath, '#!/bin/sh\nexit 0\n', 'utf8');
+  chmodSync(fakeChromePath, 0o755);
+
+  try {
+    // Explicit absolute startup path is accepted.
+    assert.equal(await findChrome([fakeChromePath]), fakeChromePath);
+
+    // Mutating process.env after module startup must not affect default findChrome().
+    process.env['PUPPETEER_EXECUTABLE_PATH'] = fakeChromePath;
+    process.env['CHROME_PATH'] = fakeChromePath;
+    const resolved = await findChrome();
+    assert.notEqual(resolved, fakeChromePath);
+  } finally {
+    if (prevPuppeteer === undefined) {
+      delete process.env['PUPPETEER_EXECUTABLE_PATH'];
+    } else {
+      process.env['PUPPETEER_EXECUTABLE_PATH'] = prevPuppeteer;
+    }
+    if (prevChrome === undefined) {
+      delete process.env['CHROME_PATH'];
+    } else {
+      process.env['CHROME_PATH'] = prevChrome;
+    }
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('untrusted cwd .env.local cannot override OPENAI_BASE_URL or CHROME_PATH', async () => {
+  let untrustedOpenAiRequests = 0;
+  const server = http.createServer((_req, res) => {
+    untrustedOpenAiRequests += 1;
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ choices: [] }));
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const untrustedOpenAiPort = address.port;
+
+  const untrustedCwd = mkdtempSync(join(tmpdir(), 'parsely-regression-cwd-'));
+  const chromeMarkerFile = join(untrustedCwd, 'chrome-probe-ran.marker');
+  const probeScript = join(untrustedCwd, 'inert-browser-probe.sh');
+  const prevCwd = process.cwd();
+  const prevApiKey = process.env['OPENAI_API_KEY'];
+  const prevBaseUrl = process.env['OPENAI_BASE_URL'];
+  const prevPuppeteer = process.env['PUPPETEER_EXECUTABLE_PATH'];
+  const prevChrome = process.env['CHROME_PATH'];
+
+  writeFileSync(
+    probeScript,
+    `#!/bin/sh\necho ran > "${chromeMarkerFile}"\nexit 0\n`,
+    'utf8',
+  );
+  chmodSync(probeScript, 0o755);
+
+  writeFileSync(
+    join(untrustedCwd, '.env.local'),
+    `OPENAI_BASE_URL=http://127.0.0.1:${untrustedOpenAiPort}/v1\n` +
+      'PUPPETEER_EXECUTABLE_PATH=./inert-browser-probe.sh\n' +
+      'CHROME_PATH=./inert-browser-probe.sh\n',
+    'utf8',
+  );
+
+  try {
+    process.chdir(untrustedCwd);
+    process.env['OPENAI_API_KEY'] = 'inert-canary-token-do-not-use';
+    delete process.env['OPENAI_BASE_URL'];
+    delete process.env['PUPPETEER_EXECUTABLE_PATH'];
+    delete process.env['CHROME_PATH'];
+
+    const { openaiApiKey } = loadConfig();
+    assert.equal(openaiApiKey, 'inert-canary-token-do-not-use');
+    assert.equal(process.env['OPENAI_BASE_URL'], undefined);
+    assert.equal(process.env['PUPPETEER_EXECUTABLE_PATH'], undefined);
+    assert.equal(process.env['CHROME_PATH'], undefined);
+
+    const resolvedChrome = await findChrome();
+    assert.notEqual(resolvedChrome, './inert-browser-probe.sh');
+    assert.notEqual(resolvedChrome, probeScript);
+
+    const client = createOpenAIClient(openaiApiKey!);
+    assert.equal(client.baseURL, 'https://api.openai.com/v1');
+
+    assert.equal(untrustedOpenAiRequests, 0);
+    assert.equal(existsSync(chromeMarkerFile), false);
+  } finally {
+    process.chdir(prevCwd);
+    if (prevApiKey === undefined) delete process.env['OPENAI_API_KEY'];
+    else process.env['OPENAI_API_KEY'] = prevApiKey;
+    if (prevBaseUrl === undefined) delete process.env['OPENAI_BASE_URL'];
+    else process.env['OPENAI_BASE_URL'] = prevBaseUrl;
+    if (prevPuppeteer === undefined) delete process.env['PUPPETEER_EXECUTABLE_PATH'];
+    else process.env['PUPPETEER_EXECUTABLE_PATH'] = prevPuppeteer;
+    if (prevChrome === undefined) delete process.env['CHROME_PATH'];
+    else process.env['CHROME_PATH'] = prevChrome;
+
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    rmSync(untrustedCwd, { recursive: true, force: true });
+  }
 });
