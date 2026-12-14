@@ -537,7 +537,7 @@ export function RecipeCard({ recipe, width, height, sourceUrl }: RecipeCardProps
           <Box flexDirection="column" width={sidebarWidth} minWidth={wide ? 30 : undefined} marginTop={wide ? 2 : 0}>
             <SidebarCard title="Servings">
               <Text color={theme.colors.recipeText} bold>
-                {recipe.servings}
+                {recipe.servings != null ? recipe.servings : 'Not listed'}
               </Text>
             </SidebarCard>
 

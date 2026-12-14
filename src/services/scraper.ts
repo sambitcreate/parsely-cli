@@ -27,7 +27,8 @@ export interface Recipe {
   prepTime: number;
   cookTime: number;
   totalTime: number;
-  servings: number;
+  servings: number | null;
+  imageUrl?: string | null;
   recipeIngredient?: string[];
   recipeInstructions?: Array<string | { text?: string; itemListElement?: Array<{ text?: string }> }>;
   nutrition?: NutritionInfo | null;
@@ -61,14 +62,191 @@ const AI_SOURCE_LIMIT = 120_000;
 /*  JSON-LD helpers                                                    */
 /* ------------------------------------------------------------------ */
 
-/**
- * Walk through JSON-LD script blocks and return the first Recipe object found.
- * Handles direct Recipe type, @graph arrays, and nested lists.
- */
-export function findRecipeJson(scripts: string[]): Record<string, unknown> | null {
-  const isRecord = (value: unknown): value is Record<string, unknown> =>
-    Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+const IMAGE_DIMENSION_PATTERN = /^\d+(?:\.\d+)?\s*[x×]\s*\d+(?:\.\d+)?(?:\s*(?:px|pixels?|in|inch|inches|cm|mm))?$/i;
+const LIKELY_NON_DISH_IMAGE_PATTERN =
+  /(?:favicon|sprite|logo|avatar|gravatar|icon|emoji|pixel|tracking|spacer|blank\.gif|1x1|\.svg(?:$|\?))/i;
 
+function isLocalOrIpHostname(hostname: string): boolean {
+  const normalized = hostname.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  if (!normalized) return false;
+  if (normalized === 'localhost' || normalized.endsWith('.localhost')) return true;
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(normalized)) return true;
+  if (normalized.includes(':')) return true;
+  return false;
+}
+
+function sanitizeImageUrl(raw: unknown, baseUrl?: string): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 2048) return null;
+
+  let parsed: URL;
+  try {
+    parsed = baseUrl ? new URL(trimmed, baseUrl) : new URL(trimmed);
+  } catch {
+    return null;
+  }
+
+  if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+  if (parsed.username || parsed.password) return null;
+
+  if (parsed.protocol === 'http:' && !isLocalOrIpHostname(parsed.hostname)) {
+    parsed.protocol = 'https:';
+  }
+
+  return parsed.toString();
+}
+
+function normalizeUrlForMatch(raw: string, baseUrl?: string): string | null {
+  try {
+    const parsed = baseUrl ? new URL(raw, baseUrl) : new URL(raw);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    const host = parsed.hostname.toLowerCase().replace(/^www\./, '');
+    const path = parsed.pathname.replace(/\/+$/, '') || '/';
+    return `${host}${path}`;
+  } catch {
+    return null;
+  }
+}
+
+function recipeMatchesPageUrl(recipe: Record<string, unknown>, pageUrl?: string): boolean {
+  if (!pageUrl) return false;
+  const target = normalizeUrlForMatch(pageUrl);
+  if (!target) return false;
+
+  const rawUrls: unknown[] = [recipe.url, recipe['@id']];
+  if (isRecord(recipe.mainEntityOfPage)) {
+    rawUrls.push(recipe.mainEntityOfPage.url, recipe.mainEntityOfPage['@id']);
+  } else if (typeof recipe.mainEntityOfPage === 'string') {
+    rawUrls.push(recipe.mainEntityOfPage);
+  }
+
+  for (const candidate of rawUrls) {
+    if (typeof candidate !== 'string' || !candidate.trim()) continue;
+    const normalized = normalizeUrlForMatch(candidate.trim(), pageUrl);
+    if (normalized && normalized === target) return true;
+  }
+
+  return false;
+}
+
+function countRecipeIngredients(value: unknown): number {
+  if (Array.isArray(value)) {
+    return value.filter((item) => Boolean(normalizeText(item))).length;
+  }
+  return normalizeText(value) ? 1 : 0;
+}
+
+function countRecipeInstructions(value: unknown): number {
+  const normalized = normalizeInstructions(value);
+  if (!normalized) return 0;
+  let count = 0;
+  for (const step of normalized) {
+    if (typeof step === 'string') {
+      count += 1;
+    } else {
+      if (step.text) count += 1;
+      if (step.itemListElement?.length) count += step.itemListElement.length;
+    }
+  }
+  return count;
+}
+
+function recipeMetadataScore(recipe: Record<string, unknown>): number {
+  let score = 0;
+  if (normalizeText(recipe.name)) score += 1;
+  if (recipe.image != null) score += 1;
+  if (parseTimeField(recipe.prepTime) > 0 || parseTimeField(recipe.cookTime) > 0 || parseTimeField(recipe.totalTime) > 0) {
+    score += 1;
+  }
+  if (parseServings(recipe.recipeYield ?? recipe.yield ?? recipe.servings) !== null) score += 1;
+  if (normalizeText(recipe.description)) score += 1;
+  return score;
+}
+
+interface ScoredRecipeCandidate {
+  recipe: Record<string, unknown>;
+  index: number;
+  matchesUrl: boolean;
+  hasBoth: boolean;
+  isRichComplete: boolean;
+  metadataScore: number;
+  totalCount: number;
+  titleKey: string;
+}
+
+function scoreCandidate(candidate: ScoredRecipeCandidate): [number, number, number, number, number, number] {
+  return [
+    Number(candidate.isRichComplete),
+    Number(candidate.matchesUrl),
+    Number(candidate.hasBoth),
+    candidate.metadataScore,
+    candidate.totalCount,
+    -candidate.index,
+  ];
+}
+
+function isScoreGreater(left: readonly number[], right: readonly number[]): boolean {
+  for (let i = 0; i < left.length; i++) {
+    if (left[i] === right[i]) continue;
+    return left[i]! > right[i]!;
+  }
+  return false;
+}
+
+function collapseDuplicateTitles(candidates: ScoredRecipeCandidate[]): ScoredRecipeCandidate[] {
+  const byTitle = new Map<string, ScoredRecipeCandidate>();
+  const result: ScoredRecipeCandidate[] = [];
+
+  for (const candidate of candidates) {
+    if (!candidate.titleKey) {
+      result.push(candidate);
+      continue;
+    }
+    const existing = byTitle.get(candidate.titleKey);
+    if (!existing) {
+      byTitle.set(candidate.titleKey, candidate);
+      result.push(candidate);
+      continue;
+    }
+
+    const candidateQuality = [
+      Number(candidate.hasBoth),
+      Number(candidate.isRichComplete),
+      candidate.metadataScore,
+      candidate.totalCount,
+      Number(candidate.matchesUrl),
+      -candidate.index,
+    ];
+    const existingQuality = [
+      Number(existing.hasBoth),
+      Number(existing.isRichComplete),
+      existing.metadataScore,
+      existing.totalCount,
+      Number(existing.matchesUrl),
+      -existing.index,
+    ];
+    const mergedMatchesUrl = existing.matchesUrl || candidate.matchesUrl;
+    if (isScoreGreater(candidateQuality, existingQuality)) {
+      const winner: ScoredRecipeCandidate = { ...candidate, matchesUrl: mergedMatchesUrl };
+      byTitle.set(candidate.titleKey, winner);
+      const idx = result.indexOf(existing);
+      if (idx >= 0) result[idx] = winner;
+    } else if (mergedMatchesUrl !== existing.matchesUrl) {
+      const updated: ScoredRecipeCandidate = { ...existing, matchesUrl: mergedMatchesUrl };
+      byTitle.set(candidate.titleKey, updated);
+      const idx = result.indexOf(existing);
+      if (idx >= 0) result[idx] = updated;
+    }
+  }
+
+  return result;
+}
+
+function collectJsonLdNodes(scripts: string[]): {
+  recipes: Record<string, unknown>[];
+  allNodes: Record<string, unknown>[];
+} {
   const isRecipeType = (value: unknown): boolean => {
     const types = Array.isArray(value) ? value : [value];
 
@@ -81,6 +259,9 @@ export function findRecipeJson(scripts: string[]): Record<string, unknown> | nul
       return normalized === 'recipe' || normalized.endsWith('/recipe') || normalized.endsWith('#recipe');
     });
   };
+
+  const recipes: Record<string, unknown>[] = [];
+  const allNodes: Record<string, unknown>[] = [];
 
   for (const raw of scripts) {
     let data: unknown;
@@ -106,9 +287,10 @@ export function findRecipeJson(scripts: string[]): Record<string, unknown> | nul
       }
 
       seen.add(obj);
+      allNodes.push(obj);
 
       if (isRecipeType(obj['@type'])) {
-        return obj;
+        recipes.push(obj);
       }
 
       if (obj['@graph']) {
@@ -119,6 +301,143 @@ export function findRecipeJson(scripts: string[]): Record<string, unknown> | nul
     }
   }
 
+  return { recipes, allNodes };
+}
+
+function selectBestRecipeNode(
+  recipes: Record<string, unknown>[],
+  pageUrl?: string,
+): Record<string, unknown> | null {
+  if (recipes.length === 0) return null;
+
+  const deduped: Record<string, unknown>[] = [];
+  const seenKeys = new Set<string>();
+  for (const recipe of recipes) {
+    let key: string;
+    try {
+      key = JSON.stringify(recipe);
+    } catch {
+      key = `${String(recipe.name ?? '')}\0${String(recipe.url ?? '')}`;
+    }
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    deduped.push(recipe);
+  }
+
+  const scored = collapseDuplicateTitles(
+    deduped.map((recipe, index) => {
+      const ingredientCount = countRecipeIngredients(recipe.recipeIngredient ?? recipe.ingredients);
+      const instructionCount = countRecipeInstructions(recipe.recipeInstructions);
+      const hasBoth = ingredientCount > 0 && instructionCount > 0;
+      const metadataScore = recipeMetadataScore(recipe);
+      const isRichComplete = hasBoth && ((ingredientCount >= 2 && instructionCount >= 2) || metadataScore >= 2);
+      const titleKey = (normalizeText(recipe.name) ?? '').toLowerCase();
+      return {
+        recipe,
+        index,
+        matchesUrl: recipeMatchesPageUrl(recipe, pageUrl),
+        hasBoth,
+        isRichComplete,
+        metadataScore,
+        totalCount: ingredientCount + instructionCount,
+        titleKey,
+      };
+    }),
+  );
+
+  let best = scored[0] ?? null;
+  for (const candidate of scored.slice(1)) {
+    if (best && isScoreGreater(scoreCandidate(candidate), scoreCandidate(best))) {
+      best = candidate;
+    }
+  }
+
+  if (!best) return null;
+
+  const bestScore = scoreCandidate(best);
+  const tiedStrongest = scored.filter((candidate) => {
+    const score = scoreCandidate(candidate);
+    return score[0] === bestScore[0] &&
+      score[1] === bestScore[1] &&
+      score[2] === bestScore[2] &&
+      score[3] === bestScore[3] &&
+      score[4] === bestScore[4];
+  });
+  if (!best.matchesUrl && tiedStrongest.length > 1) {
+    return null;
+  }
+
+  return best.recipe;
+}
+
+/**
+ * Walk through JSON-LD script blocks and return the best Recipe object found.
+ * Handles direct Recipe type, @graph arrays, nested lists, and multi-block scoring.
+ */
+export function findRecipeJson(scripts: string[], pageUrl?: string): Record<string, unknown> | null {
+  const { recipes } = collectJsonLdNodes(scripts);
+  return selectBestRecipeNode(recipes, pageUrl);
+}
+
+function resolveGraphImageUrl(
+  raw: unknown,
+  allNodes: readonly Record<string, unknown>[],
+  baseUrl?: string,
+  visitedIds = new Set<string>(),
+  depth = 0,
+): string | null {
+  if (depth > 8 || raw == null) return null;
+
+  if (typeof raw === 'string') {
+    return sanitizeImageUrl(raw, baseUrl);
+  }
+
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      const resolved = resolveGraphImageUrl(item, allNodes, baseUrl, visitedIds, depth + 1);
+      if (resolved) return resolved;
+    }
+    return null;
+  }
+
+  if (isRecord(raw)) {
+    for (const key of ['url', 'contentUrl', 'imageUrl', 'thumbnailUrl']) {
+      if (raw[key] != null) {
+        const resolved = resolveGraphImageUrl(raw[key], allNodes, baseUrl, visitedIds, depth + 1);
+        if (resolved) return resolved;
+      }
+    }
+
+    const refId = typeof raw['@id'] === 'string' ? raw['@id'].trim() : '';
+    if (refId && !visitedIds.has(refId)) {
+      visitedIds.add(refId);
+      const target = allNodes.find((node) => typeof node['@id'] === 'string' && node['@id'].trim() === refId && node !== raw);
+      if (target) {
+        return resolveGraphImageUrl(target, allNodes, baseUrl, visitedIds, depth + 1);
+      }
+      if (!refId.includes('#')) {
+        return sanitizeImageUrl(refId, baseUrl);
+      }
+    }
+  }
+
+  return null;
+}
+
+function extractFallbackImageFromHtml($: cheerio.CheerioAPI, pageUrl?: string): string | null {
+  const metaSelectors = [
+    'meta[property="og:image:secure_url"]',
+    'meta[property="og:image"]',
+    'meta[name="twitter:image"]',
+    'meta[property="twitter:image"]',
+  ];
+  for (const selector of metaSelectors) {
+    const content = $(selector).first().attr('content');
+    const sanitized = sanitizeImageUrl(content, pageUrl);
+    if (sanitized && !LIKELY_NON_DISH_IMAGE_PATTERN.test(sanitized)) {
+      return sanitized;
+    }
+  }
   return null;
 }
 
@@ -234,17 +553,29 @@ function parseDurationPart(value: string, pattern: RegExp): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
-function parseServings(value: unknown): number {
+function parseServings(value: unknown): number | null {
   const n = toFiniteNumber(value);
   if (n != null && n > 0) return Math.round(n);
   if (typeof value === 'string') {
-    const match = value.match(/(\d+)/);
-    if (match) return parseInt(match[1], 10);
+    const trimmed = value.trim();
+    if (!trimmed || IMAGE_DIMENSION_PATTERN.test(trimmed)) return null;
+    if (/\b\d+(?:\.\d+)?\s*[x×]\s*\d+(?:\.\d+)?\b/i.test(trimmed)) return null;
+    const match = trimmed.match(/(\d+(?:\.\d+)?)/);
+    if (match) {
+      const parsed = Number.parseFloat(match[1]!);
+      if (Number.isFinite(parsed) && parsed > 0) return Math.round(parsed);
+    }
   }
-  if (Array.isArray(value) && value.length > 0) {
-    return parseServings(value[0]);
+  if (isRecord(value)) {
+    return parseServings(value.value ?? value.minValue ?? value.maxValue ?? value.name);
   }
-  return 4;
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const parsed = parseServings(item);
+      if (parsed !== null) return parsed;
+    }
+  }
+  return null;
 }
 
 function normalizeNutrition(value: unknown): NutritionInfo | null {
@@ -280,6 +611,11 @@ function normalizeNutrition(value: unknown): NutritionInfo | null {
 function normalizeRecipePayload(
   recipe: Record<string, unknown>,
   source: Recipe['source'],
+  options?: {
+    allNodes?: readonly Record<string, unknown>[];
+    pageUrl?: string;
+    fallbackImageUrl?: string | null;
+  },
 ): Recipe {
   const ingredientSource = recipe.recipeIngredient ?? recipe.ingredients;
   const recipeIngredient = (Array.isArray(ingredientSource) ? ingredientSource : [ingredientSource])
@@ -291,6 +627,12 @@ function normalizeRecipePayload(
   const totalTime = parseTimeField(recipe.totalTime) ||
     (prepTime || cookTime ? prepTime + cookTime : 0);
 
+  const imageUrl = resolveGraphImageUrl(
+    recipe.image ?? recipe.imageUrl,
+    options?.allNodes ?? [],
+    options?.pageUrl,
+  ) ?? sanitizeImageUrl(options?.fallbackImageUrl, options?.pageUrl);
+
   return {
     name: normalizeText(recipe.name),
     description: normalizeText(recipe.description),
@@ -298,6 +640,7 @@ function normalizeRecipePayload(
     cookTime,
     totalTime,
     servings: parseServings(recipe.recipeYield ?? recipe.yield ?? recipe.servings),
+    imageUrl,
     recipeIngredient: recipeIngredient.length > 0 ? recipeIngredient : undefined,
     recipeInstructions: normalizeInstructions(recipe.recipeInstructions),
     nutrition: normalizeNutrition(recipe.nutrition),
@@ -305,8 +648,15 @@ function normalizeRecipePayload(
   };
 }
 
-function normalizeBrowserRecipe(recipe: Record<string, unknown>): Recipe {
-  return normalizeRecipePayload(recipe, 'browser');
+function normalizeBrowserRecipe(
+  recipe: Record<string, unknown>,
+  options?: {
+    allNodes?: readonly Record<string, unknown>[];
+    pageUrl?: string;
+    fallbackImageUrl?: string | null;
+  },
+): Recipe {
+  return normalizeRecipePayload(recipe, 'browser', options);
 }
 
 export function normalizeAiRecipe(recipe: Record<string, unknown>): Recipe {
@@ -332,7 +682,7 @@ function hasUsableBrowserRecipe(recipe: Recipe): boolean {
   );
 }
 
-export function extractRecipeFromHtml(html: string): Recipe | null {
+export function extractRecipeFromHtml(html: string, pageUrl?: string): Recipe | null {
   const $ = cheerio.load(html);
   const scripts: string[] = [];
 
@@ -346,8 +696,12 @@ export function extractRecipeFromHtml(html: string): Recipe | null {
     if (text) scripts.push(text);
   });
 
-  const recipe = findRecipeJson(scripts);
-  return recipe ? normalizeBrowserRecipe(recipe) : null;
+  const { recipes, allNodes } = collectJsonLdNodes(scripts);
+  const recipe = selectBestRecipeNode(recipes, pageUrl);
+  if (!recipe) return null;
+
+  const fallbackImageUrl = extractFallbackImageFromHtml($, pageUrl);
+  return normalizeBrowserRecipe(recipe, { allNodes, pageUrl, fallbackImageUrl });
 }
 
 /* ------------------------------------------------------------------ */
@@ -586,7 +940,7 @@ async function scrapeWithBrowser(
 
     onStatus?.({ phase: 'parsing', message: 'Scanning recipe schema and JSON-LD blocks…' });
     return {
-      recipe: extractRecipeFromHtml(settledHtml),
+      recipe: extractRecipeFromHtml(settledHtml, url),
       html: settledHtml,
     };
   } catch (error) {
@@ -616,7 +970,7 @@ const AI_SYSTEM_PROMPT =
   'recipeInstructions: array of plain strings, one per step. ' +
   'nutrition: {calories, fatContent, proteinContent, carbohydrateContent, fiberContent, sugarContent, sodiumContent} ' +
   '(all optional strings, include units e.g. "25g", "500 calories"). Set nutrition to null if not available. ' +
-  'If information is missing, use reasonable defaults (0 for times, 4 for servings). ' +
+  'If information is missing, use reasonable defaults (0 for times, null for servings). ' +
   'Use only the provided page content. Do not invent data.';
 
 /**
@@ -633,7 +987,8 @@ export const aiRecipeSchema = z.object({
   prepTime: z.number().optional(),
   cookTime: z.number().optional(),
   totalTime: z.number().optional(),
-  servings: z.number().optional(),
+  servings: z.number().nullish(),
+  imageUrl: z.string().nullish(),
   recipeIngredient: z.array(z.string()).optional(),
   recipeInstructions: z
     .array(
