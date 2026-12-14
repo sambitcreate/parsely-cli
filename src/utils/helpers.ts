@@ -3,8 +3,8 @@ import { resolve } from 'node:path';
 import net from 'node:net';
 
 const ANSI_ESCAPE_PATTERN =
-  /\u001B(?:\][^\u0007\u001B]*(?:\u0007|\u001B\\)|\[[0-?]*[ -/]*[@-~]|[@-Z\\-_])/g;
-const CONTROL_CHAR_PATTERN = /[\u0000-\u0008\u000B-\u001A\u001C-\u001F\u007F-\u009F]/g;
+  /\u001B(?:\][^\u0007\u001B\u009C]*(?:\u0007|\u001B\\|\u009C)|[PX^_][^\u001B\u009C]*(?:\u001B\\|\u009C)|\[[0-?]*[ -/]*[@-~]|[ -/]+[0-~]|[0-?@-OQ-WY-Z\\`-~])|\u009D[^\u0007\u001B\u009C]*(?:\u0007|\u001B\\|\u009C)|[\u0090\u0098\u009E\u009F][^\u001B\u009C]*(?:\u001B\\|\u009C)|\u009B[0-?]*[ -/]*[@-~]/g;
+const CONTROL_CHAR_PATTERN = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g;
 
 /**
  * Convert an ISO 8601 duration string (e.g. "PT1H30M") to total minutes.
@@ -50,9 +50,15 @@ export function loadConfig(): { openaiApiKey?: string; parselyApiKey?: string } 
 }
 
 export function sanitizeTerminalText(input: string): string {
-  return input
-    .replace(ANSI_ESCAPE_PATTERN, '')
-    .replace(CONTROL_CHAR_PATTERN, '');
+  let sanitized = input;
+  let previous: string;
+
+  do {
+    previous = sanitized;
+    sanitized = sanitized.replace(ANSI_ESCAPE_PATTERN, '');
+  } while (sanitized !== previous);
+
+  return sanitized.replace(CONTROL_CHAR_PATTERN, '');
 }
 
 export function sanitizeSingleLineInput(input: string): string {
@@ -92,7 +98,7 @@ export function getUrlHost(url?: string): string {
   try {
     return new URL(url).host.replace(/^www\./, '');
   } catch {
-    return url;
+    return sanitizeTerminalText(url);
   }
 }
 

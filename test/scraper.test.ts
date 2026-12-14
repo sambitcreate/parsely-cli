@@ -179,6 +179,54 @@ test('extractRecipeFromHtml strips terminal escape sequences from schema text', 
   assert.deepEqual(recipe?.recipeInstructions, ['Mix until smooth']);
 });
 
+test('extractRecipeFromHtml strips HTML-encoded, nested, Fs, and nutrition escape sequences', () => {
+  const html = `<script type="application/ld+json">${JSON.stringify({
+    '@context': 'https://schema.org',
+    '@type': 'Recipe',
+    name: 'Simple Tomato Pasta\u001bc',
+    description: 'Weeknight sauce &#x1b;]2;CANARY_ENTITY_TITLE&#x07; with basil',
+    recipeIngredient: ['200g spaghetti &#27;[31mCANARY_DEC_ANSI&#27;[0m'],
+    recipeInstructions: [
+      'Boil salted water \u001b\u001b[0m]2;CANARY_NESTED_OSC\u001b\u001b[0m\\ until rolling.',
+    ],
+    nutrition: {
+      '@type': 'NutritionInformation',
+      calories: '420 kcal\u001b]2;CANARY_NUTRITION_TITLE\u0007',
+      proteinContent: { value: '14g &#x1b;[31mprotein&#x1b;[0m' },
+      fatContent: '\u001b]2;only-escape\u0007',
+    },
+  })}</script>`;
+
+  const recipe = extractRecipeFromHtml(html);
+  assert.ok(recipe);
+  assert.equal(JSON.stringify(recipe).includes('\\u001b'), false);
+  assert.equal(JSON.stringify(recipe).includes('\\u0007'), false);
+  assert.equal(recipe.name, 'Simple Tomato Pasta');
+  assert.equal(recipe.description, 'Weeknight sauce with basil');
+  assert.deepEqual(recipe.recipeIngredient, ['200g spaghetti CANARY_DEC_ANSI']);
+  assert.deepEqual(recipe.recipeInstructions, ['Boil salted water until rolling.']);
+  assert.equal(recipe.nutrition?.calories, '420 kcal');
+  assert.equal(recipe.nutrition?.proteinContent, '14g protein');
+  assert.equal(recipe.nutrition?.fatContent, null);
+});
+
+test('extractRecipeFromHtml returns null nutrition when all fields are only escape sequences', () => {
+  const html = `<script type="application/ld+json">${JSON.stringify({
+    '@context': 'https://schema.org',
+    '@type': 'Recipe',
+    name: 'Plain Broth',
+    nutrition: {
+      '@type': 'NutritionInformation',
+      calories: '\u001b]2;hidden\u0007',
+      sodiumContent: { value: '&#x1b;[31m&#x1b;[0m' },
+    },
+  })}</script>`;
+
+  const recipe = extractRecipeFromHtml(html);
+  assert.ok(recipe);
+  assert.equal(recipe.nutrition, null);
+});
+
 test('extractRecipeFromHtml returns null when no recipe schema exists', () => {
   assert.equal(extractRecipeFromHtml('<html><body><h1>Hello</h1></body></html>'), null);
 });

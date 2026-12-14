@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildOccurrenceKeys,
+  getUrlHost,
   isValidUrl,
   isoToMinutes,
   normalizeRecipeUrl,
@@ -53,6 +54,29 @@ test('sanitizeTerminalText strips ansi and control sequences', () => {
     sanitizeTerminalText('\u001b]0;spoofed title\u0007Fresh \u001b[31mbasil\u001b[0m'),
     'Fresh basil',
   );
+});
+
+test('sanitizeTerminalText strips nested OSC, DCS/SOS/PM/APC, Fs escapes, and stray ESC bytes', () => {
+  assert.equal(
+    sanitizeTerminalText('Boil \u001b\u001b[0m]2;CANARY_NESTED_OSC\u001b\u001b[0m\\ water'),
+    'Boil  water',
+  );
+  assert.equal(
+    sanitizeTerminalText(
+      '\u001bP1$r0m\u001b\\\u001bXsos\u001b\\\u001b^pm\u001b\\\u001b_apc\u001b\\\u001bcSafe 🍝',
+    ),
+    'Safe 🍝',
+  );
+
+  const unterminated = sanitizeTerminalText('Prefix \u001b]2;truncated payload');
+  assert.equal(unterminated.includes('\u001b'), false);
+  assert.equal(unterminated.includes('\u0007'), false);
+  assert.equal(unterminated, 'Prefix ]2;truncated payload');
+});
+
+test('getUrlHost sanitizes terminal escapes in invalid URL fallback', () => {
+  assert.equal(getUrlHost('https://www.example.com/recipe'), 'example.com');
+  assert.equal(getUrlHost('\u001b]2;spoof\u0007not-a-url\u001b[31m'), 'not-a-url');
 });
 
 test('buildOccurrenceKeys deduplicates identical items with suffix counts', () => {
