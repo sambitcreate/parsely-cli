@@ -494,8 +494,108 @@ function formatTimeoutError(message: string, signal?: AbortSignal): Error {
   return signal?.aborted ? createAbortError() : new Error(message);
 }
 
-function limitAiSource(value: string): string {
-  return value.trim().slice(0, AI_SOURCE_LIMIT);
+const RECIPE_CARD_SELECTORS = [
+  '[itemtype*="Recipe" i]',
+  '.wprm-recipe-container',
+  '.tasty-recipes',
+  '.mv-create-card',
+  '.easyrecipe',
+  '.recipe-card',
+  '.recipe-callout',
+  '.jetpack-recipe',
+  '[class*="recipe-card"]',
+  '[id*="recipe-card"]',
+  '[id*="wprm-recipe"]',
+  '[data-recipe]',
+].join(', ');
+
+const AI_JSON_LD_LIMIT = 60_000;
+const AI_RECIPE_CARD_LIMIT = 40_000;
+
+export function limitAiSource(value: string): string {
+  const trimmed = value.trim();
+  if (!trimmed) return '';
+  if (!/<[a-z]/i.test(trimmed)) {
+    return trimmed.slice(0, AI_SOURCE_LIMIT);
+  }
+
+  const $ = cheerio.load(trimmed);
+  const parts: string[] = [];
+
+  const title = $('title').first().text().replace(/\s+/g, ' ').trim();
+  if (title) parts.push(`<title>${title}</title>`);
+
+  const metaDescription = $('meta[name="description"]').attr('content')?.replace(/\s+/g, ' ').trim();
+  if (metaDescription) parts.push(`<meta-description>${metaDescription}</meta-description>`);
+
+  // 1. Extract JSON-LD blocks before trimming, prioritizing Recipe blocks.
+  const recipeJsonLd: string[] = [];
+  const otherJsonLd: string[] = [];
+  $('script').each((_index, element) => {
+    const type = ($(element).attr('type') ?? '').toLowerCase();
+    if (!type.includes('ld+json')) return;
+    const text = $(element).text().trim();
+    if (!text) return;
+    if (/recipe|howto/i.test(text)) {
+      recipeJsonLd.push(text);
+    } else {
+      otherJsonLd.push(text);
+    }
+  });
+
+  let jsonLdChars = 0;
+  for (const block of [...recipeJsonLd, ...otherJsonLd]) {
+    if (jsonLdChars + block.length > AI_JSON_LD_LIMIT) {
+      const remaining = AI_JSON_LD_LIMIT - jsonLdChars;
+      if (remaining > 500 && recipeJsonLd.includes(block)) {
+        parts.push(`<json-ld>${block.slice(0, remaining)}</json-ld>`);
+        jsonLdChars = AI_JSON_LD_LIMIT;
+      }
+      continue;
+    }
+    parts.push(`<json-ld>${block}</json-ld>`);
+    jsonLdChars += block.length;
+  }
+
+  // 2. Extract recipe-card DOM sections before removing boilerplate.
+  const cardTexts: string[] = [];
+  let cardChars = 0;
+  const seenCards = new Set<string>();
+  $(RECIPE_CARD_SELECTORS).each((_index, element) => {
+    if (cardChars >= AI_RECIPE_CARD_LIMIT) return;
+    const clone = $(element).clone();
+    clone.find('script, style, noscript, svg, iframe').remove();
+    const cardText = clone.text().replace(/\s+/g, ' ').trim();
+    if (!cardText || seenCards.has(cardText)) return;
+    seenCards.add(cardText);
+    const slice = cardText.slice(0, AI_RECIPE_CARD_LIMIT - cardChars);
+    if (slice) {
+      cardTexts.push(slice);
+      cardChars += slice.length;
+    }
+  });
+  if (cardTexts.length > 0) {
+    parts.push(`<recipe-card>${cardTexts.join('\n')}</recipe-card>`);
+  }
+
+  // 3. Strip non-content boilerplate and append cleaned body text within the remaining budget.
+  $('script, style, noscript, svg, iframe, nav, footer, aside').remove();
+  const mainRoot = $('main').first().length
+    ? $('main').first()
+    : $('article').first().length
+      ? $('article').first()
+      : $('body');
+  const bodyText = mainRoot.text().replace(/\s+/g, ' ').trim();
+  const prefix = parts.join('\n\n');
+  const remainingBudget = AI_SOURCE_LIMIT - prefix.length - (prefix ? 2 : 0);
+
+  if (bodyText && remainingBudget > 0) {
+    const bodyTag = `<body-text>${bodyText.slice(0, Math.max(0, remainingBudget - 23))}</body-text>`;
+    parts.push(bodyTag);
+  }
+
+  const combined = parts.join('\n\n').trim();
+  return (combined || trimmed).slice(0, AI_SOURCE_LIMIT);
 }
 
 async function fetchAiSource(url: string, signal?: AbortSignal): Promise<string> {
@@ -628,26 +728,26 @@ const AI_SYSTEM_PROMPT =
  * Unknown keys are allowed to survive minor prompt/model changes.
  */
 export const aiRecipeSchema = z.object({
-  name: z.string().optional(),
-  description: z.string().optional(),
-  prepTime: z.number().optional(),
-  cookTime: z.number().optional(),
-  totalTime: z.number().optional(),
-  servings: z.number().optional(),
-  recipeIngredient: z.array(z.string()).optional(),
+  name: z.string().nullish(),
+  description: z.string().nullish(),
+  prepTime: z.number().nullish(),
+  cookTime: z.number().nullish(),
+  totalTime: z.number().nullish(),
+  servings: z.number().nullish(),
+  recipeIngredient: z.array(z.string()).nullish(),
   recipeInstructions: z
     .array(
       z.union([
         z.string(),
         z.object({
-          text: z.string().optional(),
+          text: z.string().nullish(),
           itemListElement: z
-            .array(z.object({ text: z.string().optional() }))
-            .optional(),
+            .array(z.object({ text: z.string().nullish() }))
+            .nullish(),
         }),
       ]),
     )
-    .optional(),
+    .nullish(),
   nutrition: z
     .object({
       calories: z.string().nullish(),

@@ -4,6 +4,7 @@ import {
   containsBrowserChallenge,
   extractRecipeFromHtml,
   findRecipeJson,
+  limitAiSource,
   normalizeAiRecipe,
   parseAiRecipeResponse,
   scrapeRecipe,
@@ -312,4 +313,64 @@ test('parseAiRecipeResponse tolerates unknown extra keys from model drift', () =
   );
 
   assert.equal((parsed as { name: string }).name, 'Cookies');
+});
+
+test('limitAiSource extracts JSON-LD and recipe-card DOM past 120,000 chars of boilerplate', () => {
+  const filler = '<p>' + 'Story prose about grandma and autumn leaves. '.repeat(3_500) + '</p>';
+  const html = `
+    <html>
+      <head><title>Salted Chocolate Chunk Cookies</title></head>
+      <body>
+        <nav>Site Navigation</nav>
+        ${filler}
+        <script type="application/ld+json">
+          {"@type":"Recipe","name":"Salted Chocolate Chunk Cookies","recipeIngredient":["1 cup butter","2 cups flour"]}
+        </script>
+        <div class="wprm-recipe-container">
+          <h2>Salted Chocolate Chunk Cookies</h2>
+          <ul><li>1 cup butter</li><li>2 cups flour</li></ul>
+          <ol><li>Cream butter.</li><li>Bake at 350F.</li></ol>
+        </div>
+      </body>
+    </html>
+  `;
+
+  assert.ok(html.length > 150_000);
+  const prepared = limitAiSource(html);
+  assert.ok(prepared.length <= 120_000);
+  assert.ok(prepared.includes('<json-ld>'));
+  assert.ok(prepared.includes('Salted Chocolate Chunk Cookies'));
+  assert.ok(prepared.includes('<recipe-card>'));
+  assert.ok(prepared.includes('Cream butter.'));
+});
+
+test('parseAiRecipeResponse and normalizeAiRecipe accept null optional fields from gpt-4o-mini', () => {
+  const parsed = parseAiRecipeResponse(
+    JSON.stringify({
+      name: 'Simple Toast',
+      description: null,
+      prepTime: null,
+      cookTime: null,
+      totalTime: null,
+      servings: null,
+      recipeIngredient: ['2 slices bread', '1 tbsp butter'],
+      recipeInstructions: [
+        { text: 'Toast bread.', itemListElement: null },
+        { text: null, itemListElement: [{ text: 'Spread butter.' }] },
+      ],
+      nutrition: null,
+    }),
+  );
+
+  const recipe = normalizeAiRecipe(parsed);
+  assert.equal(recipe.name, 'Simple Toast');
+  assert.equal(recipe.description, undefined);
+  assert.equal(recipe.prepTime, 0);
+  assert.equal(recipe.servings, 4);
+  assert.deepEqual(recipe.recipeIngredient, ['2 slices bread', '1 tbsp butter']);
+  assert.deepEqual(recipe.recipeInstructions, [
+    { text: 'Toast bread.' },
+    { itemListElement: [{ text: 'Spread butter.' }] },
+  ]);
+  assert.equal(recipe.nutrition, null);
 });
