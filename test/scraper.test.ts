@@ -204,12 +204,38 @@ test('normalizeAiRecipe keeps only supported recipe fields', () => {
     prepTime: 15,
     cookTime: 0,
     totalTime: 15,
-    servings: 4,
+    servings: null,
     recipeIngredient: ['1 onion', '2 tbsp oil'],
     recipeInstructions: [{ itemListElement: [{ text: 'Saute the onion.' }, { text: 'Add the spices.' }] }],
     nutrition: null,
     source: 'ai',
   });
+});
+
+test('extractRecipeFromHtml validates recipeYield cues and derives totalTime from prepTime + cookTime', () => {
+  const cases: Array<[string, number | null]> = [
+    ['Makes one 9-inch tart', null],
+    ['1200 x 800', null],
+    ['2.5 servings', 2.5],
+    ['Serves 4', 4],
+  ];
+
+  for (const [recipeYield, expected] of cases) {
+    const recipe = extractRecipeFromHtml(`
+      <html><head><script type="application/ld+json">${JSON.stringify({
+        '@context': 'https://schema.org',
+        '@type': 'Recipe',
+        name: 'Yield Probe',
+        recipeYield,
+        prepTime: 'PT10M',
+        cookTime: 'PT25M',
+        recipeIngredient: ['1 cup flour'],
+        recipeInstructions: ['Mix and bake.'],
+      })}</script></head></html>
+    `);
+    assert.equal(recipe?.servings, expected, `recipeYield="${recipeYield}"`);
+    assert.equal(recipe?.totalTime, 35);
+  }
 });
 
 test('normalizeAiRecipe handles human-readable times and numeric nutrition', () => {
