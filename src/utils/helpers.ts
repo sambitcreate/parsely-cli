@@ -57,6 +57,107 @@ export function sanitizeSingleLineInput(input: string): string {
   return input.replace(/[\r\n]+/g, '');
 }
 
+const MAX_WRAPPER_UNWRAP_DEPTH = 5;
+
+const TRACKING_AND_REFERRAL_PARAMS = new Set([
+  'fbclid',
+  'gclid',
+  'dclid',
+  'msclkid',
+  'mc_cid',
+  'mc_eid',
+  'igshid',
+  'mibextid',
+  'ref_src',
+  'si',
+  'srsltid',
+  'smid',
+  'extcode',
+  'ref',
+  'find_method',
+  'search_term',
+  'unlocked_article_code',
+]);
+
+function hostMatchesDomain(hostname: string, domain: string): boolean {
+  const host = hostname.toLowerCase().replace(/\.$/, '');
+  return host === domain || host.endsWith(`.${domain}`);
+}
+
+function isGoogleWebHostname(hostname: string): boolean {
+  const host = hostname.toLowerCase().replace(/^www\./, '').replace(/\.$/, '');
+  return /^google\.(?:com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2,3})$/i.test(host);
+}
+
+function parseAbsoluteHttpUrl(candidate: string | null): URL | null {
+  if (!candidate) return null;
+  try {
+    const parsed = new URL(candidate.trim());
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+function unwrapKnownWrapper(url: URL): URL | null {
+  const host = url.hostname.toLowerCase().replace(/^www\./, '').replace(/\.$/, '');
+  const path = url.pathname.replace(/\/+$/, '') || '/';
+
+  // Google AMP cache (/amp/s/... or /amp/...)
+  if (isGoogleWebHostname(url.hostname)) {
+    const ampMatch = url.pathname.match(/^\/amp\/(?:(s)\/)?(.+)$/i);
+    if (ampMatch) {
+      const scheme = ampMatch[1] ? 'https://' : 'http://';
+      return parseAbsoluteHttpUrl(`${scheme}${ampMatch[2]}`);
+    }
+    if (path === '/url') {
+      return parseAbsoluteHttpUrl(url.searchParams.get('url'))
+        ?? parseAbsoluteHttpUrl(url.searchParams.get('q'));
+    }
+  }
+
+  // Facebook redirect (/l.php?u=...)
+  if (
+    (host === 'facebook.com' || host === 'l.facebook.com' || host === 'lm.facebook.com' || host === 'm.facebook.com')
+    && path === '/l.php'
+  ) {
+    return parseAbsoluteHttpUrl(url.searchParams.get('u'));
+  }
+
+  // Outlook SafeLinks
+  if (host === 'safelinks.protection.outlook.com' || host.endsWith('.safelinks.protection.outlook.com')) {
+    return parseAbsoluteHttpUrl(url.searchParams.get('url'));
+  }
+
+  // DuckDuckGo redirect (/l/?uddg=...)
+  if (host === 'duckduckgo.com' && path === '/l') {
+    return parseAbsoluteHttpUrl(url.searchParams.get('uddg'));
+  }
+
+  // JustTheRecipe (?url=...)
+  if (hostMatchesDomain(url.hostname, 'justtherecipe.com')) {
+    return parseAbsoluteHttpUrl(url.searchParams.get('url'));
+  }
+
+  // Cooked.wiki (?url=... or /https://...)
+  if (hostMatchesDomain(url.hostname, 'cooked.wiki')) {
+    const queryTarget = parseAbsoluteHttpUrl(url.searchParams.get('url'));
+    if (queryTarget) return queryTarget;
+    const pathCandidate = url.pathname
+      .replace(/^\/+/, '')
+      .replace(/^(https?):\/(?!\/)/i, '$1://');
+    return parseAbsoluteHttpUrl(pathCandidate);
+  }
+
+  // PrintFriendly (?url=...)
+  if (hostMatchesDomain(url.hostname, 'printfriendly.com')) {
+    return parseAbsoluteHttpUrl(url.searchParams.get('url'));
+  }
+
+  return null;
+}
+
 export function normalizeRecipeUrl(input: string): string | null {
   const trimmed = input.trim();
   if (!trimmed) return null;
@@ -65,8 +166,41 @@ export function normalizeRecipeUrl(input: string): string | null {
     return null;
   }
 
-  const url = /^https?:\/\//.test(trimmed) ? trimmed : `https://${trimmed}`;
-  return isValidUrl(url) ? url : null;
+  const candidate = /^https?:\/\//i.test(trimmed) ? trimmed : `https://${trimmed}`;
+  if (!isValidUrl(candidate)) return null;
+
+  let current: URL;
+  try {
+    current = new URL(candidate);
+  } catch {
+    return null;
+  }
+
+  for (let hop = 0; hop < MAX_WRAPPER_UNWRAP_DEPTH; hop += 1) {
+    const unwrapped = unwrapKnownWrapper(current);
+    if (!unwrapped) break;
+    current = unwrapped;
+  }
+
+  if (!isValidUrl(current.toString())) return null;
+
+  current.hash = '';
+  if (
+    (current.protocol === 'http:' && current.port === '80')
+    || (current.protocol === 'https:' && current.port === '443')
+  ) {
+    current.port = '';
+  }
+  current.pathname = current.pathname.replace(/\.amp(\/?)$/i, '$1');
+
+  for (const key of [...current.searchParams.keys()]) {
+    const lower = key.toLowerCase();
+    if (lower.startsWith('utm_') || TRACKING_AND_REFERRAL_PARAMS.has(lower)) {
+      current.searchParams.delete(key);
+    }
+  }
+
+  return current.toString();
 }
 
 export function getUrlHost(url?: string): string {
