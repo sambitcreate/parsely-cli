@@ -29,7 +29,10 @@ export interface Recipe {
   totalTime: number;
   servings: number;
   recipeIngredient?: string[];
-  recipeInstructions?: Array<string | { text?: string; itemListElement?: Array<{ text?: string }> }>;
+  ingredientSections?: Array<string | undefined>;
+  recipeInstructions?: Array<
+    string | { name?: string; text?: string; itemListElement?: Array<{ text?: string }> }
+  >;
   nutrition?: NutritionInfo | null;
   source: 'browser' | 'ai';
 }
@@ -143,9 +146,16 @@ function normalizeText(value: unknown): string | undefined {
   return text || undefined;
 }
 
+function normalizeSectionHeading(value: unknown): string | undefined {
+  const text = normalizeText(value);
+  if (!text) return undefined;
+  const cleaned = text.replace(/:\s*$/u, '').trim();
+  return cleaned || undefined;
+}
+
 function normalizeInstruction(
   value: unknown,
-): string | { text?: string; itemListElement?: Array<{ text?: string }> } | undefined {
+): string | { name?: string; text?: string; itemListElement?: Array<{ text?: string }> } | undefined {
   if (typeof value === 'string') {
     return normalizeText(value);
   }
@@ -154,22 +164,38 @@ function normalizeInstruction(
     return undefined;
   }
 
-  const text = normalizeText((value as { text?: unknown }).text);
-  const itemListElement = Array.isArray((value as { itemListElement?: unknown }).itemListElement)
-    ? (value as { itemListElement: Array<{ text?: unknown }> }).itemListElement
+  const record = value as { name?: unknown; text?: unknown; itemListElement?: unknown };
+  const name = normalizeSectionHeading(record.name);
+  const text = normalizeText(record.text);
+  const itemListElement = Array.isArray(record.itemListElement)
+    ? record.itemListElement
         .map((item) => {
-          const normalized = normalizeText(item?.text);
-          return normalized ? { text: normalized } : null;
+          if (typeof item === 'string') {
+            const normalized = normalizeText(item);
+            return normalized ? { text: normalized } : null;
+          }
+          if (item && typeof item === 'object') {
+            const normalized = normalizeText((item as { text?: unknown }).text);
+            return normalized ? { text: normalized } : null;
+          }
+          return null;
         })
         .filter((item): item is { text: string } => item !== null)
     : undefined;
 
   if (text) {
-    return { text, ...(itemListElement && itemListElement.length > 0 ? { itemListElement } : {}) };
+    return {
+      ...(name && itemListElement && itemListElement.length > 0 ? { name } : {}),
+      text,
+      ...(itemListElement && itemListElement.length > 0 ? { itemListElement } : {}),
+    };
   }
 
   if (itemListElement && itemListElement.length > 0) {
-    return { itemListElement };
+    return {
+      ...(name ? { name } : {}),
+      itemListElement,
+    };
   }
 
   return undefined;
@@ -184,7 +210,7 @@ function normalizeInstructions(
       .filter(
         (
           step,
-        ): step is string | { text?: string; itemListElement?: Array<{ text?: string }> } =>
+        ): step is string | { name?: string; text?: string; itemListElement?: Array<{ text?: string }> } =>
           Boolean(step),
       );
 
@@ -332,6 +358,79 @@ function hasUsableBrowserRecipe(recipe: Recipe): boolean {
   );
 }
 
+function extractHtmlIngredientSections(
+  $: cheerio.CheerioAPI,
+  expectedCount: number,
+): Array<string | undefined> | undefined {
+  if (expectedCount <= 0) return undefined;
+
+  // 1. WordPress Recipe Maker (WPRM)
+  const wprmGroups = $('.wprm-recipe-ingredient-group');
+  if (wprmGroups.length > 0) {
+    const sections: Array<string | undefined> = [];
+    let hasAnySection = false;
+
+    wprmGroups.each((_idx, group) => {
+      const heading = normalizeSectionHeading($(group).find('.wprm-recipe-group-name').first().text());
+      const items = $(group).find('.wprm-recipe-ingredient, li');
+      items.each((_i, item) => {
+        if ($(item).text().trim()) {
+          if (heading) hasAnySection = true;
+          sections.push(heading);
+        }
+      });
+    });
+
+    if (hasAnySection && sections.length === expectedCount) {
+      return sections;
+    }
+  }
+
+  // 2. Tasty Recipes & Mediavine Create (sibling headings + ul lists)
+  const containerSelectors = [
+    '.tasty-recipes-ingredients-body',
+    '.tasty-recipes-ingredients',
+    '.mv-create-ingredients',
+  ];
+  for (const selector of containerSelectors) {
+    const container = $(selector).first();
+    if (container.length === 0) continue;
+
+    const sections: Array<string | undefined> = [];
+    let currentSection: string | undefined;
+    let hasAnySection = false;
+
+    container.children().each((_idx, child) => {
+      const tag = (child.type === 'tag' ? child.tagName : '').toLowerCase();
+      if (tag === 'h2' || tag === 'h3' || tag === 'h4' || tag === 'h5') {
+        currentSection = normalizeSectionHeading($(child).text());
+        return;
+      }
+      if (tag === 'p') {
+        const strong = $(child).children('strong, b').first();
+        if (strong.length > 0 && strong.text().trim() === $(child).text().trim()) {
+          currentSection = normalizeSectionHeading(strong.text());
+        }
+        return;
+      }
+      if (tag === 'ul' || tag === 'ol') {
+        $(child).children('li').each((_i, li) => {
+          if ($(li).text().trim()) {
+            if (currentSection) hasAnySection = true;
+            sections.push(currentSection);
+          }
+        });
+      }
+    });
+
+    if (hasAnySection && sections.length === expectedCount) {
+      return sections;
+    }
+  }
+
+  return undefined;
+}
+
 export function extractRecipeFromHtml(html: string): Recipe | null {
   const $ = cheerio.load(html);
   const scripts: string[] = [];
@@ -347,7 +446,16 @@ export function extractRecipeFromHtml(html: string): Recipe | null {
   });
 
   const recipe = findRecipeJson(scripts);
-  return recipe ? normalizeBrowserRecipe(recipe) : null;
+  if (!recipe) return null;
+
+  const normalized = normalizeBrowserRecipe(recipe);
+  if (normalized.recipeIngredient && normalized.recipeIngredient.length > 0) {
+    const ingredientSections = extractHtmlIngredientSections($, normalized.recipeIngredient.length);
+    if (ingredientSections) {
+      normalized.ingredientSections = ingredientSections;
+    }
+  }
+  return normalized;
 }
 
 /* ------------------------------------------------------------------ */

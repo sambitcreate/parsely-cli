@@ -2,7 +2,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { getLandingLayout } from '../src/components/LandingScreen.js';
 import {
+  buildCompactBodyLines,
   buildCompactFooter,
+  extractInstructions,
   shouldUseCompactRecipeLayout,
   splitTitle,
 } from '../src/components/RecipeCard.js';
@@ -123,4 +125,43 @@ test('loading copy includes phase label and raw status detail', () => {
   assert.equal(getLoadingCopy(status), 'Recovering recipe...');
   assert.equal(getLoadingDetail(status), 'Asking AI fallback to recover recipe data.');
   assert.equal(getLoadingDetail(null), '');
+});
+
+test('extractInstructions preserves HowToSection names and buildCompactBodyLines inserts section subheadings', () => {
+  const sectionedRecipe: Recipe = {
+    ...baseRecipe,
+    recipeIngredient: ['1 tsp fennel seeds', '2 lb beef shank'],
+    ingredientSections: ['Spice Blend', 'Beef Base'],
+    recipeInstructions: [
+      {
+        name: 'Stovetop',
+        itemListElement: [{ text: 'Sear beef.' }, { text: 'Simmer 2 hours.' }],
+      },
+      {
+        name: 'Slow Cooker',
+        itemListElement: [{ text: 'Cook on low for 6 hours.' }],
+      },
+    ],
+  };
+
+  const instructions = extractInstructions(sectionedRecipe);
+  assert.deepEqual(instructions, [
+    { text: 'Sear beef.', section: 'Stovetop' },
+    { text: 'Simmer 2 hours.', section: 'Stovetop' },
+    { text: 'Cook on low for 6 hours.', section: 'Slow Cooker' },
+  ]);
+
+  const lines = buildCompactBodyLines(
+    'example.com',
+    'Page schema',
+    60,
+    sectionedRecipe.recipeIngredient ?? [],
+    instructions,
+    sectionedRecipe.ingredientSections,
+  );
+  assert.ok(lines.includes('Spice Blend'));
+  assert.ok(lines.includes('Beef Base'));
+  assert.ok(lines.includes('Stovetop'));
+  assert.ok(lines.includes('Slow Cooker'));
+  assert.ok(lines.some((line) => line.startsWith('03 Cook on low')));
 });
