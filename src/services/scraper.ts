@@ -27,7 +27,7 @@ export interface Recipe {
   prepTime: number;
   cookTime: number;
   totalTime: number;
-  servings: number;
+  servings: number | null;
   recipeIngredient?: string[];
   recipeInstructions?: Array<string | { text?: string; itemListElement?: Array<{ text?: string }> }>;
   nutrition?: NutritionInfo | null;
@@ -234,17 +234,57 @@ function parseDurationPart(value: string, pattern: RegExp): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
-function parseServings(value: unknown): number {
-  const n = toFiniteNumber(value);
-  if (n != null && n > 0) return Math.round(n);
-  if (typeof value === 'string') {
-    const match = value.match(/(\d+)/);
-    if (match) return parseInt(match[1], 10);
+function positiveYieldNumber(raw: unknown): number | undefined {
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) && raw > 0 ? raw : undefined;
   }
-  if (Array.isArray(value) && value.length > 0) {
-    return parseServings(value[0]);
+  if (typeof raw === 'string') {
+    const text = normalizeText(raw);
+    if (
+      !text ||
+      /^\s*[\d.,]+\s*(?:x|×|by)\s*[\d.,]+(?:\s*(?:px|pixels?|in|inch(?:es)?|cm|mm))?\b/i.test(text)
+    ) {
+      return undefined;
+    }
+
+    const hasYieldCue =
+      /^\s*(?:\d+(?:\.\d+)?|\.\d+)\s*(?:servings?|people|persons?|portions?|plates?|loaves?|cookies?|pieces?|units?)?\s*$/i.test(
+        text,
+      ) ||
+      /\b(?:serve(?:s|d)?|yield|makes?|portions?|servings?|people|persons?|portie|portionen|porciones|porzioni)\b/i.test(
+        text,
+      );
+    if (!hasYieldCue) return undefined;
+
+    const numberPattern = /(?:\d+(?:\.\d+)?|\.\d+)/gu;
+    const dimensionUnitAfter =
+      /^(?:\s*-\s*|\s+)(?:in|inch(?:es)?|cm|mm|px|pixels?|oz|ounces?|lb|lbs|pounds?|g|grams?|kg|ml|liters?|litres?|qt|quarts?|pt|pints?|gal|gallons?)\b/i;
+    for (const match of text.matchAll(numberPattern)) {
+      const end = (match.index ?? 0) + match[0].length;
+      if (dimensionUnitAfter.test(text.slice(end))) continue;
+      const parsed = Number(match[0]);
+      if (Number.isFinite(parsed) && parsed > 0) return parsed;
+    }
+    return undefined;
   }
-  return 4;
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      const parsed = positiveYieldNumber(item);
+      if (parsed !== undefined) return parsed;
+    }
+    return undefined;
+  }
+  if (isRecord(raw)) {
+    for (const key of ['value', 'maxValue', 'minValue', '@value']) {
+      const parsed = positiveYieldNumber(raw[key]);
+      if (parsed !== undefined) return parsed;
+    }
+  }
+  return undefined;
+}
+
+function parseServings(value: unknown): number | null {
+  return positiveYieldNumber(value) ?? null;
 }
 
 function normalizeNutrition(value: unknown): NutritionInfo | null {
