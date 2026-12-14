@@ -70,11 +70,35 @@ export interface ScrapeStatus {
   recipe?: Recipe;
 }
 
-const BROWSER_ARGS = [
+const DEFAULT_BROWSER_ARGS = [
+  '--disable-blink-features=AutomationControlled',
+] as const;
+
+const SANDBOX_DISABLED_ARGS = [
   '--no-sandbox',
   '--disable-setuid-sandbox',
-  '--disable-blink-features=AutomationControlled',
-];
+] as const;
+
+const BROWSER_SANDBOX_ERROR_PATTERN =
+  /no usable sandbox|without --no-sandbox is not supported|suid sandbox|failed to move to new namespace/i;
+
+/**
+ * Build Chromium launch arguments.
+ * Keeps the native OS sandbox enabled by default; callers in restricted
+ * containers may opt out explicitly via PARSELY_DISABLE_BROWSER_SANDBOX=1.
+ */
+export function buildBrowserArgs(env: NodeJS.ProcessEnv = process.env): string[] {
+  if (env['PARSELY_DISABLE_BROWSER_SANDBOX'] === '1') {
+    return [...DEFAULT_BROWSER_ARGS, ...SANDBOX_DISABLED_ARGS];
+  }
+
+  return [...DEFAULT_BROWSER_ARGS];
+}
+
+export function isBrowserSandboxError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return BROWSER_SANDBOX_ERROR_PATTERN.test(message);
+}
 
 const BROWSER_USER_AGENT =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 ' +
@@ -587,7 +611,7 @@ async function scrapeWithBrowser(
     browser = await puppeteer.launch({
       headless: true,
       executablePath: chromePath,
-      args: BROWSER_ARGS,
+      args: buildBrowserArgs(),
     });
 
     throwIfAborted(signal);
@@ -622,7 +646,10 @@ async function scrapeWithBrowser(
       throw createAbortError();
     }
 
-    onStatus?.({ phase: 'browser', message: 'Browser extraction failed. Preparing AI fallback…' });
+    const failureMessage = isBrowserSandboxError(error)
+      ? 'Browser sandbox unavailable. In isolated containers, set PARSELY_DISABLE_BROWSER_SANDBOX=1. Preparing AI fallback…'
+      : 'Browser extraction failed. Preparing AI fallback…';
+    onStatus?.({ phase: 'browser', message: failureMessage });
     return { recipe: null, html: settledHtml };
   } finally {
     signal?.removeEventListener('abort', onAbort);
