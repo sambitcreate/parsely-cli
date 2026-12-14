@@ -13,29 +13,39 @@ interface RecipeCardProps {
   sourceUrl?: string;
 }
 
-function extractInstructions(recipe: Recipe): string[] {
+export interface ExtractedInstruction {
+  text: string;
+  section?: string;
+}
+
+export function extractInstructions(recipe: Recipe): ExtractedInstruction[] {
   const raw = recipe.recipeInstructions;
   if (!raw) return [];
 
-  const steps: string[] = [];
+  const steps: ExtractedInstruction[] = [];
   if (Array.isArray(raw)) {
     for (const step of raw) {
       if (typeof step === 'string') {
-        steps.push(step);
+        steps.push({ text: step });
       } else if (typeof step === 'object' && step !== null) {
-        if ('text' in step && step.text) {
-          steps.push(step.text);
-        }
+        const sectionName =
+          'name' in step && typeof step.name === 'string' && step.name.trim()
+            ? step.name.trim()
+            : undefined;
 
         if ('itemListElement' in step && Array.isArray(step.itemListElement)) {
           for (const sub of step.itemListElement) {
-            if (sub.text) steps.push(sub.text);
+            if (sub.text) {
+              steps.push(sectionName ? { text: sub.text, section: sectionName } : { text: sub.text });
+            }
           }
+        } else if ('text' in step && step.text) {
+          steps.push(sectionName ? { text: step.text, section: sectionName } : { text: step.text });
         }
       }
     }
   } else {
-    steps.push(String(raw));
+    steps.push({ text: String(raw) });
   }
 
   return steps;
@@ -194,12 +204,13 @@ function buildCompactHeaderLines(
   return lines;
 }
 
-function buildCompactBodyLines(
+export function buildCompactBodyLines(
   sourceHost: string,
   sourceLabel: string,
   contentWidth: number,
   ingredients: string[],
-  instructions: string[],
+  instructions: ExtractedInstruction[],
+  ingredientSections?: Array<string | undefined>,
 ): string[] {
   const lines: string[] = [];
 
@@ -210,10 +221,16 @@ function buildCompactBodyLines(
   if (ingredients.length === 0) {
     lines.push('No ingredients were detected.');
   } else {
-    for (const ingredient of ingredients) {
+    let prevSection: string | undefined;
+    ingredients.forEach((ingredient, index) => {
+      const section = ingredientSections?.[index]?.trim() || undefined;
+      if (section && section !== prevSection) {
+        lines.push(...wrapText(section, contentWidth));
+      }
+      prevSection = section;
       lines.push(...wrapText(ingredient, contentWidth, '□ ', '  '));
       lines.push('');
-    }
+    });
   }
 
   lines.push('Instructions');
@@ -223,9 +240,15 @@ function buildCompactBodyLines(
   if (instructions.length === 0) {
     lines.push('No instructions were detected.');
   } else {
+    let prevSection: string | undefined;
     instructions.forEach((step, index) => {
+      const section = step.section?.trim() || undefined;
+      if (section && section !== prevSection) {
+        lines.push(...wrapText(section, contentWidth));
+      }
+      prevSection = section;
       const marker = `${String(index + 1).padStart(2, '0')} `;
-      lines.push(...wrapText(step, contentWidth, marker, '   '));
+      lines.push(...wrapText(step.text, contentWidth, marker, '   '));
       lines.push('');
     });
   }
@@ -262,9 +285,11 @@ function clamp(value: number, min: number, max: number): number {
 export function RecipeCard({ recipe, width, height, sourceUrl }: RecipeCardProps) {
   const [scrollOffset, setScrollOffset] = useState(0);
   const instructions = extractInstructions(recipe);
+  const instructionTexts = instructions.map((step) => step.text);
   const ingredients = recipe.recipeIngredient ?? [];
+  const ingredientSections = recipe.ingredientSections;
   const ingredientKeys = buildOccurrenceKeys(ingredients);
-  const instructionKeys = buildOccurrenceKeys(instructions);
+  const instructionKeys = buildOccurrenceKeys(instructionTexts);
   const sourceHost = getUrlHost(sourceUrl) || 'original page';
   const sourceLabel = recipe.source === 'browser' ? 'Page schema' : 'AI rescue';
   const constrained = shouldUseCompactRecipeLayout({
@@ -272,7 +297,7 @@ export function RecipeCard({ recipe, width, height, sourceUrl }: RecipeCardProps
     height,
     recipe,
     ingredients,
-    instructions,
+    instructions: instructionTexts,
   });
 
   const compactContentWidth = Math.max(12, width - 4);
@@ -283,6 +308,7 @@ export function RecipeCard({ recipe, width, height, sourceUrl }: RecipeCardProps
     compactContentWidth,
     ingredients,
     instructions,
+    ingredientSections,
   );
   const compactBodyHeight = Math.max(4, height - compactHeaderLines.length - 2);
   const maxScroll = Math.max(0, compactBodyLines.length - compactBodyHeight);
@@ -493,17 +519,31 @@ export function RecipeCard({ recipe, width, height, sourceUrl }: RecipeCardProps
             <Box flexDirection={splitContent ? 'row' : 'column'} gap={4} marginTop={1} flexGrow={1}>
               <Box flexDirection="column" width={splitContent ? '38%' : '100%'}>
                 {ingredients.length > 0 ? (
-                  ingredients.map((item, index) => (
-                    <Box key={ingredientKeys[index]} marginBottom={1}>
-                      <Text color={theme.colors.recipeBorder} bold>
-                        □
-                      </Text>
-                      <Text color={theme.colors.recipeText}> </Text>
-                      <Text color={theme.colors.recipeText} bold wrap="wrap">
-                        {item}
-                      </Text>
-                    </Box>
-                  ))
+                  ingredients.map((item, index) => {
+                    const section = ingredientSections?.[index]?.trim() || undefined;
+                    const prevSection = index > 0 ? ingredientSections?.[index - 1]?.trim() || undefined : undefined;
+                    const showSection = Boolean(section && section !== prevSection);
+                    return (
+                      <Box key={ingredientKeys[index]} flexDirection="column" marginBottom={1}>
+                        {showSection ? (
+                          <Box marginTop={index > 0 ? 1 : 0} marginBottom={0}>
+                            <Text color={theme.colors.recipeMuted} bold>
+                              {section}
+                            </Text>
+                          </Box>
+                        ) : null}
+                        <Box>
+                          <Text color={theme.colors.recipeBorder} bold>
+                            □
+                          </Text>
+                          <Text color={theme.colors.recipeText}> </Text>
+                          <Text color={theme.colors.recipeText} bold wrap="wrap">
+                            {item}
+                          </Text>
+                        </Box>
+                      </Box>
+                    );
+                  })
                 ) : (
                   <Text color={theme.colors.recipeMuted}>
                     No ingredients were detected.
@@ -513,18 +553,32 @@ export function RecipeCard({ recipe, width, height, sourceUrl }: RecipeCardProps
 
               <Box flexDirection="column" width={splitContent ? '62%' : '100%'}>
                 {instructions.length > 0 ? (
-                  instructions.map((step, index) => (
-                    <Box key={instructionKeys[index]} marginBottom={1} flexDirection="row">
-                      <Box width={4}>
-                        <Text color={theme.colors.recipeBorder} bold>
-                          {String(index + 1).padStart(2, '0')}
-                        </Text>
+                  instructions.map((step, index) => {
+                    const section = step.section?.trim() || undefined;
+                    const prevSection = index > 0 ? instructions[index - 1]?.section?.trim() || undefined : undefined;
+                    const showSection = Boolean(section && section !== prevSection);
+                    return (
+                      <Box key={instructionKeys[index]} flexDirection="column" marginBottom={1}>
+                        {showSection ? (
+                          <Box marginTop={index > 0 ? 1 : 0} marginBottom={0}>
+                            <Text color={theme.colors.recipeMuted} bold>
+                              {section}
+                            </Text>
+                          </Box>
+                        ) : null}
+                        <Box flexDirection="row">
+                          <Box width={4}>
+                            <Text color={theme.colors.recipeBorder} bold>
+                              {String(index + 1).padStart(2, '0')}
+                            </Text>
+                          </Box>
+                          <Text color={theme.colors.recipeSubtle} wrap="wrap">
+                            {step.text}
+                          </Text>
+                        </Box>
                       </Box>
-                      <Text color={theme.colors.recipeSubtle} wrap="wrap">
-                        {step}
-                      </Text>
-                    </Box>
-                  ))
+                    );
+                  })
                 ) : (
                   <Text color={theme.colors.recipeMuted}>
                     No instructions were detected.

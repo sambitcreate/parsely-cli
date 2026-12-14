@@ -313,3 +313,98 @@ test('parseAiRecipeResponse tolerates unknown extra keys from model drift', () =
 
   assert.equal((parsed as { name: string }).name, 'Cookies');
 });
+
+test('extractRecipeFromHtml extracts Easy Nihari 4 WPRM ingredient groups and HowToSection names', () => {
+  const jsonLd = {
+    '@context': 'https://schema.org',
+    '@type': 'Recipe',
+    name: 'Easy Nihari',
+    recipeIngredient: [
+      '1 tsp fennel seeds',
+      '2 lb beef shank',
+      '3 tbsp whole wheat flour',
+      '1 inch ginger julienned',
+    ],
+    recipeInstructions: [
+      {
+        '@type': 'HowToSection',
+        name: 'Stovetop',
+        itemListElement: [
+          { '@type': 'HowToStep', text: 'Sear the beef shank in oil.' },
+          { '@type': 'HowToStep', text: 'Simmer covered for 2 hours.' },
+        ],
+      },
+      {
+        '@type': 'HowToSection',
+        name: 'Slow Cooker',
+        itemListElement: [
+          { '@type': 'HowToStep', text: 'Cook on low for 6 hours.' },
+        ],
+      },
+    ],
+  };
+
+  const html = `<html><head><script type="application/ld+json">${JSON.stringify(jsonLd)}</script></head><body>
+    <div class="wprm-recipe-ingredients-container">
+      <div class="wprm-recipe-ingredient-group">
+        <h4 class="wprm-recipe-group-name">Nihari Spice Blend</h4>
+        <ul class="wprm-recipe-ingredients"><li class="wprm-recipe-ingredient">1 tsp fennel seeds</li></ul>
+      </div>
+      <div class="wprm-recipe-ingredient-group">
+        <h4 class="wprm-recipe-group-name">Beef Base</h4>
+        <ul class="wprm-recipe-ingredients"><li class="wprm-recipe-ingredient">2 lb beef shank</li></ul>
+      </div>
+      <div class="wprm-recipe-ingredient-group">
+        <h4 class="wprm-recipe-group-name">Thickener</h4>
+        <ul class="wprm-recipe-ingredients"><li class="wprm-recipe-ingredient">3 tbsp whole wheat flour</li></ul>
+      </div>
+      <div class="wprm-recipe-ingredient-group">
+        <h4 class="wprm-recipe-group-name">Garnishes</h4>
+        <ul class="wprm-recipe-ingredients"><li class="wprm-recipe-ingredient">1 inch ginger julienned</li></ul>
+      </div>
+    </div>
+  </body></html>`;
+
+  const recipe = extractRecipeFromHtml(html);
+
+  assert.deepEqual(recipe?.ingredientSections, [
+    'Nihari Spice Blend',
+    'Beef Base',
+    'Thickener',
+    'Garnishes',
+  ]);
+  assert.deepEqual(recipe?.recipeInstructions, [
+    {
+      name: 'Stovetop',
+      itemListElement: [
+        { text: 'Sear the beef shank in oil.' },
+        { text: 'Simmer covered for 2 hours.' },
+      ],
+    },
+    {
+      name: 'Slow Cooker',
+      itemListElement: [
+        { text: 'Cook on low for 6 hours.' },
+      ],
+    },
+  ]);
+});
+
+test('extractRecipeFromHtml omits ingredientSections when HTML WPRM count mismatches JSON-LD', () => {
+  const jsonLd = {
+    '@context': 'https://schema.org',
+    '@type': 'Recipe',
+    name: 'Mismatched Soup',
+    recipeIngredient: ['1 cup broth', '2 carrots', '1 onion'],
+    recipeInstructions: ['Simmer.'],
+  };
+  const html = `<html><head><script type="application/ld+json">${JSON.stringify(jsonLd)}</script></head><body>
+    <div class="wprm-recipe-ingredient-group">
+      <h4 class="wprm-recipe-group-name">Base</h4>
+      <ul><li class="wprm-recipe-ingredient">1 cup broth</li></ul>
+    </div>
+  </body></html>`;
+
+  const recipe = extractRecipeFromHtml(html);
+  assert.equal(recipe?.ingredientSections, undefined);
+});
