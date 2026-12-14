@@ -67,6 +67,7 @@ export PARSELY_DISPLAY_PALETTE=1   # force terminal background palette on
 export PARSELY_DISPLAY_PALETTE=0   # force terminal background palette off
 export PARSELY_THEME=dark      # start in dark theme
 export PARSELY_THEME=light     # start in light theme
+export PARSELY_DISABLE_BROWSER_SANDBOX=1   # disable Chromium OS sandbox (isolated containers only; turns off browser isolation)
 ```
 
 ## Terminal UI
