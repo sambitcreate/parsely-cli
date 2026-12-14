@@ -110,6 +110,7 @@ npm test               # Run helper and scraper unit tests
 - `PARSELY_SYNC_OUTPUT` — Optional override for synchronized-output terminal writes (`1` forces on, `0` forces off).
 - `PARSELY_DISPLAY_PALETTE` — Optional override for terminal background palette writes (`1` forces on, `0` forces off).
 - `PARSELY_THEME` — Optional startup theme override (`light` or `dark`).
+- `PARSELY_DISABLE_BROWSER_SANDBOX` — Optional opt-in (`1`) to pass `--no-sandbox` and `--disable-setuid-sandbox` to Chromium in restricted containers. **Warning:** turns off Chromium browser isolation; leave unset on normal workstations.
 
 ## Design Decisions
 

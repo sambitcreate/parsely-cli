@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildBrowserArgs,
   containsBrowserChallenge,
   extractRecipeFromHtml,
   findRecipeJson,
+  isBrowserSandboxError,
   normalizeAiRecipe,
   parseAiRecipeResponse,
   scrapeRecipe,
@@ -243,6 +245,51 @@ test('containsBrowserChallenge detects Cloudflare challenge markup', () => {
     true,
   );
   assert.equal(containsBrowserChallenge('<html><body>recipe page</body></html>'), false);
+});
+
+test('buildBrowserArgs keeps Chromium sandbox enabled by default and in CI', () => {
+  for (const env of [
+    {},
+    { CI: 'true' },
+    { PARSELY_DISABLE_BROWSER_SANDBOX: '0' },
+    { PARSELY_DISABLE_BROWSER_SANDBOX: 'true' },
+  ]) {
+    const args = buildBrowserArgs(env);
+    assert.deepEqual(args, ['--disable-blink-features=AutomationControlled']);
+    assert.equal(args.includes('--no-sandbox'), false);
+    assert.equal(args.includes('--disable-setuid-sandbox'), false);
+  }
+});
+
+test('buildBrowserArgs disables Chromium sandbox only when PARSELY_DISABLE_BROWSER_SANDBOX=1', () => {
+  const args = buildBrowserArgs({ PARSELY_DISABLE_BROWSER_SANDBOX: '1' });
+  assert.deepEqual(args, [
+    '--disable-blink-features=AutomationControlled',
+    '--no-sandbox',
+    '--disable-setuid-sandbox',
+  ]);
+});
+
+test('isBrowserSandboxError detects Chromium sandbox launch failures', () => {
+  assert.equal(
+    isBrowserSandboxError(
+      new Error('Failed to launch the browser process!\nNo usable sandbox! Update your kernel'),
+    ),
+    true,
+  );
+  assert.equal(
+    isBrowserSandboxError(
+      new Error('Running as root without --no-sandbox is not supported.'),
+    ),
+    true,
+  );
+  assert.equal(
+    isBrowserSandboxError(
+      new Error('Failed to move to new namespace: PID namespaces supported, errno = Operation not permitted'),
+    ),
+    true,
+  );
+  assert.equal(isBrowserSandboxError(new Error('Navigation timeout of 20000 ms exceeded')), false);
 });
 
 test('scrapeRecipe rejects non-http urls before scraping starts', async () => {
