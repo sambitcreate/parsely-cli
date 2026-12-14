@@ -21,7 +21,20 @@ export interface NutritionInfo {
   sodiumContent?: string | null;
 }
 
+export interface RecipeVideoMetadata {
+  name?: string | null;
+  description?: string | null;
+  url?: string | null;
+  contentUrl?: string | null;
+  embedUrl?: string | null;
+  thumbnailUrl?: string | null;
+  duration?: string | null;
+  uploadDate?: string | null;
+}
+
 export interface Recipe {
+  id?: string;
+  recipeId?: string;
   name?: string;
   description?: string;
   prepTime: number;
@@ -30,11 +43,26 @@ export interface Recipe {
   servings: number;
   recipeIngredient?: string[];
   recipeInstructions?: Array<string | { text?: string; itemListElement?: Array<{ text?: string }> }>;
+  originalUrl?: string;
+  imageUrl?: string;
   nutrition?: NutritionInfo | null;
-  source: 'browser' | 'ai';
+  tags?: string[];
+  rating?: number | null;
+  reviewCount?: number | null;
+  yieldText?: string | null;
+  yieldQuantity?: number | null;
+  yieldUnit?: string | null;
+  ingredientSections?: string[];
+  instructionSections?: string[];
+  video?: RecipeVideoMetadata | null;
+  createdAt?: string;
+  saved?: boolean;
+  isPrivate?: boolean;
+  folderId?: string | null;
+  source: 'browser' | 'ai' | 'cloud' | 'cookbook';
 }
 
-export type ScrapePhase = 'browser' | 'parsing' | 'ai' | 'done' | 'error';
+export type ScrapePhase = 'browser' | 'parsing' | 'ai' | 'cloud' | 'done' | 'error';
 
 export interface ScrapeStatus {
   phase: ScrapePhase;
@@ -688,7 +716,7 @@ async function scrapeWithAI(url: string, pageSource: string, signal?: AbortSigna
   const { openaiApiKey } = loadConfig();
   if (!openaiApiKey || openaiApiKey === 'YOUR_API_KEY_HERE') {
     throw new Error(
-      'OpenAI API key not found. Create a .env.local file with OPENAI_API_KEY=your_key',
+      'Parsely cloud parsing requires authentication. Run `parsely login` (or set PARSELY_API_KEY) to parse recipes without an OpenAI key.',
     );
   }
 

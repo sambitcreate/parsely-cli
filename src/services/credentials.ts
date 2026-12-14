@@ -1,0 +1,291 @@
+import { execFileSync } from 'node:child_process';
+import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { dirname, join } from 'node:path';
+
+export const PARSELY_API_KEY_PREFIX = 'parsely_mcp_v1_';
+const PARSELY_API_KEY_PATTERN = /^parsely_mcp_v1_([A-Za-z0-9_-]{16})_([A-Za-z0-9_-]{43})$/;
+export const DEFAULT_PARSELY_API_URL = 'https://parsely.us';
+
+const KEYCHAIN_SERVICE = 'parsely-cli';
+const KEYCHAIN_ACCOUNT = 'api-key';
+
+export type CredentialSource = 'env' | 'keychain' | 'file';
+
+export interface StoredCredentials {
+  apiKey: string;
+  apiUrl?: string;
+  source: CredentialSource;
+}
+
+export interface CredentialStoreOptions {
+  env?: Record<string, string | undefined>;
+  configDir?: string;
+  platform?: NodeJS.Platform;
+  keychainBackend?: KeychainBackend | null;
+}
+
+export interface KeychainBackend {
+  read(): string | null;
+  write(apiKey: string): boolean;
+  remove(): boolean;
+}
+
+export function isValidParselyApiKey(value: unknown): value is string {
+  return typeof value === 'string' && PARSELY_API_KEY_PATTERN.test(value.trim());
+}
+
+export function maskApiKey(apiKey: string): string {
+  const trimmed = apiKey.trim();
+  if (trimmed.length <= 24) return 'parsely_mcp_v1_***';
+  return `${trimmed.slice(0, 22)}...${trimmed.slice(-4)}`;
+}
+
+export function resolveApiBaseUrl(
+  override?: string,
+  env: Record<string, string | undefined> = process.env,
+  storedUrl?: string,
+): string {
+  const candidate = (override ?? env['PARSELY_API_URL'] ?? storedUrl ?? DEFAULT_PARSELY_API_URL).trim();
+  return candidate.replace(/\/+$/, '');
+}
+
+export function getCredentialsFilePath(
+  env: Record<string, string | undefined> = process.env,
+  configDirOverride?: string,
+): string {
+  if (configDirOverride) {
+    return join(configDirOverride, 'credentials.json');
+  }
+  const xdg = env['XDG_CONFIG_HOME']?.trim();
+  const baseDir = xdg || join(homedir(), '.config');
+  return join(baseDir, 'parsely', 'credentials.json');
+}
+
+function createDefaultKeychainBackend(platform: NodeJS.Platform): KeychainBackend | null {
+  if (platform === 'darwin') {
+    return {
+      read() {
+        try {
+          const out = execFileSync(
+            'security',
+            ['find-generic-password', '-s', KEYCHAIN_SERVICE, '-a', KEYCHAIN_ACCOUNT, '-w'],
+            { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 2_000 },
+          ).trim();
+          return out || null;
+        } catch {
+          return null;
+        }
+      },
+      write(apiKey: string) {
+        try {
+          execFileSync(
+            'security',
+            ['add-generic-password', '-U', '-s', KEYCHAIN_SERVICE, '-a', KEYCHAIN_ACCOUNT, '-w', apiKey],
+            { stdio: ['ignore', 'ignore', 'ignore'], timeout: 2_000 },
+          );
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      remove() {
+        try {
+          execFileSync(
+            'security',
+            ['delete-generic-password', '-s', KEYCHAIN_SERVICE, '-a', KEYCHAIN_ACCOUNT],
+            { stdio: ['ignore', 'ignore', 'ignore'], timeout: 2_000 },
+          );
+          return true;
+        } catch {
+          return false;
+        }
+      },
+    };
+  }
+
+  if (platform === 'linux') {
+    return {
+      read() {
+        try {
+          const out = execFileSync(
+            'secret-tool',
+            ['lookup', 'service', KEYCHAIN_SERVICE, 'account', KEYCHAIN_ACCOUNT],
+            { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 2_000 },
+          ).trim();
+          return out || null;
+        } catch {
+          return null;
+        }
+      },
+      write(apiKey: string) {
+        try {
+          execFileSync(
+            'secret-tool',
+            ['store', '--label=Parsely CLI API Key', 'service', KEYCHAIN_SERVICE, 'account', KEYCHAIN_ACCOUNT],
+            { input: apiKey, stdio: ['pipe', 'ignore', 'ignore'], timeout: 2_000 },
+          );
+          return true;
+        } catch {
+          return false;
+        }
+      },
+      remove() {
+        try {
+          execFileSync(
+            'secret-tool',
+            ['clear', 'service', KEYCHAIN_SERVICE, 'account', KEYCHAIN_ACCOUNT],
+            { stdio: ['ignore', 'ignore', 'ignore'], timeout: 2_000 },
+          );
+          return true;
+        } catch {
+          return false;
+        }
+      },
+    };
+  }
+
+  return null;
+}
+
+function getKeychain(options: CredentialStoreOptions): KeychainBackend | null {
+  if (options.keychainBackend !== undefined) {
+    return options.keychainBackend;
+  }
+  if (options.env?.['PARSELY_DISABLE_KEYCHAIN'] === '1' || options.configDir) {
+    return null;
+  }
+  return createDefaultKeychainBackend(options.platform ?? process.platform);
+}
+
+interface CredentialsFileShape {
+  apiKey?: string;
+  apiUrl?: string;
+  updatedAt?: string;
+}
+
+function readCredentialsFile(filePath: string): CredentialsFileShape | null {
+  if (!existsSync(filePath)) return null;
+  try {
+    const raw = readFileSync(filePath, 'utf8');
+    const parsed = JSON.parse(raw) as CredentialsFileShape;
+    if (!parsed || typeof parsed !== 'object') return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
+export function loadCredentials(options: CredentialStoreOptions = {}): StoredCredentials | null {
+  const env = options.env ?? process.env;
+  const envKey = env['PARSELY_API_KEY']?.trim();
+  const filePath = getCredentialsFilePath(env, options.configDir);
+  const fileData = readCredentialsFile(filePath);
+
+  if (envKey) {
+    return {
+      apiKey: envKey,
+      apiUrl: env['PARSELY_API_URL']?.trim() || fileData?.apiUrl,
+      source: 'env',
+    };
+  }
+
+  const keychain = getKeychain(options);
+  if (keychain) {
+    const keychainKey = keychain.read();
+    if (keychainKey) {
+      return {
+        apiKey: keychainKey,
+        apiUrl: fileData?.apiUrl,
+        source: 'keychain',
+      };
+    }
+  }
+
+  if (fileData?.apiKey) {
+    return {
+      apiKey: fileData.apiKey.trim(),
+      apiUrl: fileData.apiUrl,
+      source: 'file',
+    };
+  }
+
+  return null;
+}
+
+export function saveCredentials(
+  apiKey: string,
+  apiUrl?: string,
+  options: CredentialStoreOptions = {},
+): { storage: 'keychain' | 'file'; filePath: string } {
+  const trimmedKey = apiKey.trim();
+  if (!isValidParselyApiKey(trimmedKey)) {
+    throw new Error(
+      'Invalid Parsely API key format. Expected a personal key starting with parsely_mcp_v1_.',
+    );
+  }
+
+  const env = options.env ?? process.env;
+  const filePath = getCredentialsFilePath(env, options.configDir);
+  const dir = dirname(filePath);
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  try {
+    chmodSync(dir, 0o700);
+  } catch {
+    // Ignore chmod failures on filesystems that do not support POSIX modes.
+  }
+
+  const keychain = getKeychain(options);
+  const normalizedUrl = apiUrl?.trim() ? apiUrl.trim().replace(/\/+$/, '') : undefined;
+
+  if (keychain && keychain.write(trimmedKey)) {
+    // Store only non-secret metadata (apiUrl) in the config file when keychain holds the key.
+    if (normalizedUrl) {
+      const metadata: CredentialsFileShape = {
+        apiUrl: normalizedUrl,
+        updatedAt: new Date().toISOString(),
+      };
+      writeFileSync(filePath, `${JSON.stringify(metadata, null, 2)}\n`, { mode: 0o600 });
+      try {
+        chmodSync(filePath, 0o600);
+      } catch {
+        // Ignore on unsupported filesystems.
+      }
+    } else if (existsSync(filePath)) {
+      rmSync(filePath, { force: true });
+    }
+    return { storage: 'keychain', filePath };
+  }
+
+  const payload: CredentialsFileShape = {
+    apiKey: trimmedKey,
+    ...(normalizedUrl ? { apiUrl: normalizedUrl } : {}),
+    updatedAt: new Date().toISOString(),
+  };
+  writeFileSync(filePath, `${JSON.stringify(payload, null, 2)}\n`, { mode: 0o600 });
+  try {
+    chmodSync(filePath, 0o600);
+  } catch {
+    // Ignore on unsupported filesystems.
+  }
+
+  return { storage: 'file', filePath };
+}
+
+export function clearCredentials(options: CredentialStoreOptions = {}): { removed: boolean } {
+  const env = options.env ?? process.env;
+  const filePath = getCredentialsFilePath(env, options.configDir);
+  let removed = false;
+
+  const keychain = getKeychain(options);
+  if (keychain && keychain.remove()) {
+    removed = true;
+  }
+
+  if (existsSync(filePath)) {
+    rmSync(filePath, { force: true });
+    removed = true;
+  }
+
+  return { removed };
+}
