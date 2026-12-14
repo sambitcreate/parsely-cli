@@ -43,6 +43,40 @@ test('normalizeRecipeUrl rejects empty input', () => {
   assert.equal(normalizeRecipeUrl('   '), null);
 });
 
+test('normalizeRecipeUrl unwraps recipe and redirect wrappers up to 5 hops', () => {
+  assert.equal(
+    normalizeRecipeUrl(
+      'https://www.justtherecipe.com/?url=https%3A%2F%2Fwww.seriouseats.com%2Fchili-recipe.amp%3Futm_source%3Dig%26srsltid%3Dabc%26ref%3Dhome%26page%3D2%23steps',
+    ),
+    'https://www.seriouseats.com/chili-recipe?page=2',
+  );
+  assert.equal(
+    normalizeRecipeUrl(
+      'https://cooked.wiki/new?url=https%3A%2F%2Fcooking.nytimes.com%2Frecipes%2F1017306%3Fsmid%3Dnyt%26unlocked_article_code%3Dabc',
+    ),
+    'https://cooking.nytimes.com/recipes/1017306',
+  );
+  assert.equal(
+    normalizeRecipeUrl(
+      'https://cooked.wiki/https://www.budgetbytes.com/pasta?fbclid=123&msclkid=456',
+    ),
+    'https://www.budgetbytes.com/pasta',
+  );
+  assert.equal(
+    normalizeRecipeUrl(
+      'https://www.printfriendly.com/print?url=https%3A%2F%2Fsallysbakingaddiction.com%2Fcookies%2F%3Fextcode%3D1%26find_method%3Dsearch%26search_term%3Dcookies',
+    ),
+    'https://sallysbakingaddiction.com/cookies/',
+  );
+});
+
+test('normalizeRecipeUrl rejects wrapper targets pointing to private hosts', () => {
+  assert.equal(
+    normalizeRecipeUrl('https://www.justtherecipe.com/?url=http%3A%2F%2F127.0.0.1%2Fsecret'),
+    null,
+  );
+});
+
 test('isoToMinutes handles fractional ISO duration fields', () => {
   assert.equal(isoToMinutes('PT1.5H'), 90);
   assert.equal(isoToMinutes('PT90.5S'), 2);
