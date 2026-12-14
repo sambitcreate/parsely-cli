@@ -26,7 +26,7 @@ export function ErrorDisplay({ message }: ErrorDisplayProps) {
           {theme.symbols.bullet} Install Chrome or Chromium for the browser-first path.
         </Text>
         <Text color={theme.colors.text}>
-          {theme.symbols.bullet} Add `OPENAI_API_KEY` to `.env.local` if you want AI fallback enabled.
+          {theme.symbols.bullet} Set `OPENAI_API_KEY` or add it to `~/.config/parsely/.env` if you want AI fallback enabled.
         </Text>
       </Box>
     </Panel>

@@ -1,5 +1,7 @@
-import { config } from 'dotenv';
-import { resolve } from 'path';
+import { parse as parseDotenv } from 'dotenv';
+import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { isAbsolute, join } from 'node:path';
 import net from 'node:net';
 
 const ANSI_ESCAPE_PATTERN =
@@ -37,13 +39,41 @@ export function formatMinutes(mins: number): string {
   return m > 0 ? `${h}h ${m}m` : `${h}h`;
 }
 
+function resolveUserConfigPath(): string {
+  const xdgConfigHome = process.env['XDG_CONFIG_HOME']?.trim();
+  const baseDir =
+    xdgConfigHome && isAbsolute(xdgConfigHome)
+      ? xdgConfigHome
+      : join(homedir(), '.config');
+
+  return join(baseDir, 'parsely', '.env');
+}
+
 /**
- * Load environment configuration from .env.local.
+ * Load allowlisted OpenAI configuration without mutating process.env.
+ * Checks process.env.OPENAI_API_KEY first, then falls back to reading only
+ * OPENAI_API_KEY from $XDG_CONFIG_HOME/parsely/.env or ~/.config/parsely/.env.
  */
 export function loadConfig(): { openaiApiKey?: string } {
-  config({ path: resolve(process.cwd(), '.env.local') });
+  const envApiKey = process.env['OPENAI_API_KEY'];
+  if (envApiKey) {
+    return {
+      openaiApiKey: envApiKey,
+    };
+  }
+
+  let raw: string;
+  try {
+    raw = readFileSync(resolveUserConfigPath(), 'utf8');
+  } catch {
+    return {
+      openaiApiKey: undefined,
+    };
+  }
+
+  const parsed = parseDotenv(raw);
   return {
-    openaiApiKey: process.env['OPENAI_API_KEY'],
+    openaiApiKey: parsed['OPENAI_API_KEY'] || undefined,
   };
 }
 
