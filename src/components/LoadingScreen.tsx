@@ -3,6 +3,7 @@ import { Box, Text } from 'ink';
 import Spinner from 'ink-spinner';
 import type { ScrapeStatus } from '../services/scraper.js';
 import { theme } from '../theme.js';
+import { sanitizeTerminalText } from '../utils/helpers.js';
 
 interface LoadingScreenProps {
   status?: ScrapeStatus | null;
@@ -22,7 +23,7 @@ export function getLoadingCopy(status?: ScrapeStatus | null): string {
 }
 
 export function getLoadingDetail(status?: ScrapeStatus | null): string {
-  return status?.message?.trim() ?? '';
+  return sanitizeTerminalText(status?.message ?? '').trim();
 }
 
 export function LoadingScreen({ status }: LoadingScreenProps) {

@@ -138,8 +138,8 @@ function normalizeText(value: unknown): string | undefined {
     return undefined;
   }
 
-  const $ = cheerio.load(`<body>${sanitizeTerminalText(trimmed)}</body>`);
-  const text = $('body').text().replace(/\s+/g, ' ').trim();
+  const $ = cheerio.load(`<body>${trimmed}</body>`);
+  const text = sanitizeTerminalText($('body').text()).replace(/\s+/g, ' ').trim();
   return text || undefined;
 }
 
@@ -253,11 +253,11 @@ function normalizeNutrition(value: unknown): NutritionInfo | null {
 
   const pick = (key: string): string | null => {
     const v = raw[key];
-    if (typeof v === 'string' && v.trim()) return v.trim();
+    if (typeof v === 'string') return normalizeText(v) ?? null;
     if (typeof v === 'number' && Number.isFinite(v)) return String(v);
     if (isRecord(v)) {
       const nested = v['value'];
-      if (typeof nested === 'string' && nested.trim()) return nested.trim();
+      if (typeof nested === 'string') return normalizeText(nested) ?? null;
       if (typeof nested === 'number' && Number.isFinite(nested)) return String(nested);
     }
     return null;
