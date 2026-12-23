@@ -17,7 +17,7 @@ The runtime flow is:
 
 ## Stack
 
-- Node.js 18+
+- Node.js 22.12+
 - TypeScript with ESM (`"type": "module"`)
 - React 18
 - Ink v5 for terminal rendering
@@ -75,7 +75,7 @@ Primary path:
 Fallback path:
 
 1. Detect that browser/schema extraction was insufficient
-2. Call OpenAI `gpt-4o-mini`
+2. Call OpenAI (`gpt-6-luna`, or `PARSELY_OPENAI_MODEL`)
 3. Normalize the result into the shared `Recipe` shape
 
 The app is intentionally browser-first. Do not make AI the default path.

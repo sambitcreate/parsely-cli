@@ -2,7 +2,11 @@
 
 A smart recipe scraper for the terminal. It turns a recipe URL into a clean cooking brief with ingredients, timings, steps, and source metadata inside a viewport-filling terminal UI.
 
+Log in with a [Parsely](https://parsely.us) API key to also read photos, PDFs, and pasted text, and to list, search, and save recipes in your cookbook. JSON and Markdown output make it usable from scripts and agents.
+
 ## Installation
+
+Requires Node.js 22.12 or later.
 
 ### npm
 ```bash
@@ -18,15 +22,55 @@ brew install parsely
 ## Usage
 
 ```bash
-parsely
+parsely                                      # interactive UI
 parsely https://www.simplyrecipes.com/recipes/perfect_guacamole/
 parsely --help
 parsely --version
 ```
 
+### With a Parsely account
+
+Create a personal API key in Parsely, then:
+
+```bash
+parsely login                                # paste the key when prompted
+parsely status                               # exits 1 when logged out
+parsely list --limit 10
+parsely list --folder "Weeknight"            # or --favorites, or --pinned
+parsely search "lemon pasta" --json
+parsely get <recipe-id> --markdown
+parsely <url> --save --folder "Weeknight"    # parse and save
+parsely ./recipe-card.jpg --save             # photo, PDF, Markdown, text, or HTML
+pbpaste | parsely - --json                   # pasted text
+parsely logout
+```
+
+- `list` and `search` return at most 20 recipes. `list` has more pages: pass the `nextCursor` from its JSON output to `--cursor`.
+- Saving needs a key with read and write access. Images and PDFs can be up to 4 MB.
+- If Parsely is unavailable, a URL is parsed on your machine instead, with a warning. Saves never fall back.
+
+### Scripts and agents
+
+```bash
+PARSELY_API_KEY=... parsely <url> --json
+```
+
+Use `--json`, `--markdown` (`--md`), or `--output <path>`. Output is also Markdown, not the UI, whenever stdout is piped. Results go to stdout; messages and errors go to stderr. Exit code 0 means success and 1 means an error, `status` while logged out, or `--save` that did not save.
+
+### Where your key is kept
+
+On macOS the key goes in the login keychain. Elsewhere, or if the keychain is unavailable, it goes in `~/.config/parsely/credentials.json`, readable only by you. `parsely login` never accepts the key as an argument, because that would leave it in your shell history. A stored key is only sent to the server you logged in to.
+
+| Variable | Purpose |
+| --- | --- |
+| `PARSELY_API_KEY` | Use this key instead of the stored one |
+| `PARSELY_API_URL` | Use another Parsely server (HTTPS, or HTTP on localhost) |
+| `PARSELY_DISABLE_KEYCHAIN=1` | Use the credentials file on macOS too |
+| `XDG_CONFIG_HOME` | Move the `~/.config` directory |
+
 ## Configuration
 
-For AI fallback (optional but recommended), set the OpenAI API key in your shell:
+Without a Parsely account, pages that have no recipe data can fall back to your own OpenAI key (optional):
 
 ```bash
 export OPENAI_API_KEY="your_key_here"
@@ -35,9 +79,11 @@ parsely https://example.com/recipe
 
 Without a key, browser scraping still works for most recipe sites.
 
+The fallback uses `gpt-6-luna`. Set `PARSELY_OPENAI_MODEL` to use another model, for example if OpenAI retires it.
+
 ### Recommended: inject keys from a secret manager
 
-Parsely never persists the API key — it reads `OPENAI_API_KEY` from the environment at startup. Prefer injecting it at invocation time from a secret manager so the key never lands on disk in a flat file:
+Parsely never persists the OpenAI key — it reads `OPENAI_API_KEY` from the environment at startup. Prefer injecting it at invocation time from a secret manager so the key never lands on disk in a flat file:
 
 ```bash
 # 1Password CLI
@@ -95,13 +141,16 @@ export PARSELY_DISABLE_BROWSER_SANDBOX=1   # disable Chromium OS sandbox (isolat
 | `Enter` | Idle, error | Submit the current URL |
 | `Ctrl+T` | Idle, scraping, display, error | Toggle theme |
 | `n` | Display | Start a new scrape from the idle screen |
+| `s` | Display | Save to your cookbook (needs `parsely login`) |
+| `c` | Display | Copy the recipe as Markdown |
+| `e` | Display | Export a Markdown file to the current directory |
 | `q` | Display | Quit |
 | `Esc` | Display | Quit |
 | `Ctrl+C` | Any phase | Abort any active scrape and exit |
 
 ## Troubleshooting
 
-- **`Error: OpenAI API key not found`** — Set `OPENAI_API_KEY` environment variable
+- **`No structured recipe data was found on this page`** — Run `parsely login`, or set `OPENAI_API_KEY`
 - **Browser scraping skipped** — Install Chrome or Chromium for better results
 - **No recipe found** — AI fallback handles most sites, but results vary by site
 - **Terminal looks cleared while running** — Expected; Parsely uses the alternate screen and restores your previous terminal content when it exits
@@ -126,7 +175,8 @@ parsely-cli/
 │   ├── theme.ts             # Color palette
 │   ├── components/          # UI components
 │   ├── hooks/               # Terminal viewport and screen management
-│   ├── services/scraper.ts  # Puppeteer + OpenAI
+│   ├── cli-commands.ts      # Non-interactive commands
+│   ├── services/            # Scraper, Parsely client, credentials, formatting
 │   └── utils/               # Input, URL, and terminal helpers
 ├── test/                    # Runtime, PTY, shortcuts, text layout, helpers, and scraper tests
 ├── package.json
@@ -148,7 +198,7 @@ npm test
 
 1. **Browser Scraping** — Headless Chrome loads the page and extracts Schema.org JSON-LD recipe data
 2. **Parsing Stage** — Parsely scans and normalizes recipe schema before deciding whether the page is usable
-3. **AI Fallback** — OpenAI `gpt-4o-mini` extracts data only when browser parsing cannot recover a recipe
+3. **AI Fallback** — OpenAI extracts data only when browser parsing cannot recover a recipe
 4. **Phase Transitions** — `src/app.tsx` moves `idle -> scraping -> display`, or `idle/scraping -> error -> scraping` when the retry form submits another URL
 5. **Display** — The result is plated into a responsive terminal recipe deck with pipeline, prep, and method panels
 

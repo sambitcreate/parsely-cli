@@ -7,6 +7,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.0.0] - Unreleased
+
+### Breaking
+- Node.js 22.12 or later is required.
+- `.env.local` in the working directory is no longer read. Set `OPENAI_API_KEY` in the environment or in `~/.config/parsely/.env`.
+- Piped output is now Markdown instead of the terminal UI.
+- Unknown options and extra arguments are errors.
+- Chromium runs with its sandbox on. In a container that cannot support it, set `PARSELY_DISABLE_BROWSER_SANDBOX=1`.
+
+### Added
+- `login`, `logout`, and `status` for a Parsely API key, stored in the macOS keychain or a private file.
+- `list`, `search`, and `get` for your Parsely cookbook.
+- Parsing of photos, PDFs, text, Markdown, HTML, and stdin with a Parsely account.
+- `--json`, `--markdown`, `--output`, `--save`, and `--folder`.
+- Save, copy, and export shortcuts in the recipe view.
+- `PARSELY_OPENAI_MODEL` to choose the OpenAI fallback model.
+- A CI workflow.
+
+### Changed
+- The OpenAI fallback uses `gpt-6-luna`. The previous model stops working on 14 January 2027, so versions before 3.0.0 lose AI fallback on that date.
+
+### Security
+- Page requests and redirects to private or local addresses are blocked.
+- Terminal escape sequences are removed from recipe text.
+- `OPENAI_BASE_URL` can no longer redirect the OpenAI key to another host.
+- Updated dependencies with known advisories.
+
 ## [2.4.0] - 2026-03-31
 
 ### Added
