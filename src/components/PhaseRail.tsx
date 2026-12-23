@@ -31,7 +31,7 @@ const steps: Step[] = [
   {
     key: 'ai',
     label: 'AI rescue',
-    detail: 'Call gpt-4o-mini only when the page is missing usable recipe data.',
+    detail: 'Call OpenAI only when the page is missing usable recipe data.',
   },
 ];
 

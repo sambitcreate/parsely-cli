@@ -828,6 +828,37 @@ export function parseAiRecipeResponse(content: string): Record<string, unknown> 
   return result.data as Record<string, unknown>;
 }
 
+export const DEFAULT_OPENAI_MODEL = 'gpt-6-luna';
+
+/**
+ * Model settings for the OpenAI fallback. PARSELY_OPENAI_MODEL lets users move
+ * on when a model is retired without waiting for a release.
+ */
+export function getOpenAIModelOptions(env: NodeJS.ProcessEnv = process.env): {
+  model: string;
+  reasoning_effort?: 'none';
+  temperature?: number;
+} {
+  const override = env['PARSELY_OPENAI_MODEL']?.trim();
+  if (override && override !== DEFAULT_OPENAI_MODEL) {
+    // Other models may reject these tuning parameters.
+    return { model: override };
+  }
+  // Temperature is only accepted when reasoning is off.
+  return { model: DEFAULT_OPENAI_MODEL, reasoning_effort: 'none', temperature: 0.2 };
+}
+
+/** Explain a retired or unavailable model instead of surfacing a bare 404. */
+export function describeOpenAIError(error: unknown, model: string): unknown {
+  if (error instanceof OpenAI.APIError && (error.code === 'model_not_found' || error.status === 404)) {
+    return new Error(
+      `OpenAI model "${model}" is not available to your API key. `
+      + 'Set PARSELY_OPENAI_MODEL to another model, update Parsely CLI, or run `parsely login`.',
+    );
+  }
+  return error;
+}
+
 export function createOpenAIClient(apiKey: string): OpenAI {
   return new OpenAI({
     apiKey,
@@ -846,12 +877,12 @@ async function scrapeWithAI(url: string, pageSource: string, signal?: AbortSigna
 
   const client = createOpenAIClient(openaiApiKey);
   const { signal: timedSignal, cleanup } = createTimedSignal(signal, AI_TIMEOUT_MS);
-  let response: Awaited<ReturnType<typeof client.chat.completions.create>>;
+  const modelOptions = getOpenAIModelOptions();
+  let response: OpenAI.Chat.Completions.ChatCompletion;
 
   try {
     response = await client.chat.completions.create({
-      model: 'gpt-4o-mini',
-      temperature: 0.2,
+      ...modelOptions,
       messages: [
         {
           role: 'system',
@@ -872,7 +903,7 @@ async function scrapeWithAI(url: string, pageSource: string, signal?: AbortSigna
       throw formatTimeoutError('AI recipe extraction timed out', signal);
     }
 
-    throw error;
+    throw describeOpenAIError(error, modelOptions.model);
   } finally {
     cleanup();
   }

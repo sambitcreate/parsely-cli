@@ -8,14 +8,17 @@ import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
+import OpenAI from 'openai';
 import {
   buildBrowserArgs,
   OPENAI_BASE_URL,
   containsBrowserChallenge,
   createOpenAIClient,
+  describeOpenAIError,
   extractRecipeFromHtml,
   findChrome,
   findRecipeJson,
+  getOpenAIModelOptions,
   isBrowserSandboxError,
   normalizeAiRecipe,
   parseAiRecipeResponse,
@@ -748,4 +751,22 @@ test('scrapeRecipe rethrows UnsafeRedirectError on 302 redirect to 127.0.0.1 wit
     await new Promise<void>((resolve) => originServer.close(() => resolve()));
     await new Promise<void>((resolve) => internalServer.close(() => resolve()));
   }
+});
+
+test('getOpenAIModelOptions defaults to a current model and allows an override', () => {
+  assert.deepEqual(getOpenAIModelOptions({}), {
+    model: 'gpt-6-luna',
+    reasoning_effort: 'none',
+    temperature: 0.2,
+  });
+  assert.deepEqual(getOpenAIModelOptions({ PARSELY_OPENAI_MODEL: ' other-model ' }), { model: 'other-model' });
+});
+
+test('describeOpenAIError tells the user what to do when a model is retired', () => {
+  const retired = new OpenAI.APIError(404, { code: 'model_not_found' }, 'gone', new Headers());
+  const described = describeOpenAIError(retired, 'gpt-6-luna');
+  assert.match((described as Error).message, /PARSELY_OPENAI_MODEL/);
+
+  const other = new Error('boom');
+  assert.equal(describeOpenAIError(other, 'gpt-6-luna'), other);
 });
