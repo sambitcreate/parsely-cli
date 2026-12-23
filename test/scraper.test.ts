@@ -1,4 +1,4 @@
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import dns from 'node:dns/promises';
 import http from 'node:http';
@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import OpenAI from 'openai';
+import puppeteer from 'puppeteer-core';
 import {
   buildBrowserArgs,
   OPENAI_BASE_URL,
@@ -769,4 +770,134 @@ test('describeOpenAIError tells the user what to do when a model is retired', ()
 
   const other = new Error('boom');
   assert.equal(describeOpenAIError(other, 'gpt-6-luna'), other);
+});
+
+/** Reject what OpenAI's strict structured outputs reject. */
+function assertStrictSchema(schema: any): void {
+  for (const option of schema.anyOf ?? []) assertStrictSchema(option);
+  if (schema.type === 'array') assertStrictSchema(schema.items);
+  if (schema.type === 'object') {
+    assert.equal(schema.additionalProperties, false);
+    assert.deepEqual([...schema.required].sort(), Object.keys(schema.properties).sort());
+    for (const property of Object.values(schema.properties)) assertStrictSchema(property);
+  }
+}
+
+/** Build the emptiest or fullest answer a model held to `schema` could give. */
+function answerFor(schema: any, empty: boolean): any {
+  if (schema.anyOf) {
+    return empty && schema.anyOf.some((option: any) => option.type === 'null') ? null : answerFor(schema.anyOf[0], empty);
+  }
+  if (Array.isArray(schema.type)) {
+    return empty && schema.type.includes('null') ? null : answerFor({ ...schema, type: schema.type[0] }, empty);
+  }
+  if (schema.type === 'object') {
+    return Object.fromEntries(
+      Object.entries(schema.properties).map(([key, property]) => [key, answerFor(property, empty)]),
+    );
+  }
+  if (schema.type === 'array') return empty ? [] : [answerFor(schema.items, empty)];
+  return schema.type === 'number' ? 7 : 'filled';
+}
+
+/** Run scrapeRecipe on a page without recipe data, with `openai` standing in for the API. */
+async function scrapeWithFakeOpenAI(
+  t: TestContext,
+  openai: (body: any) => { status?: number; body: unknown },
+) {
+  const requests: any[] = [];
+  const previousKey = process.env['OPENAI_API_KEY'];
+  process.env['OPENAI_API_KEY'] = 'test-key';
+  t.after(() => {
+    if (previousKey === undefined) delete process.env['OPENAI_API_KEY'];
+    else process.env['OPENAI_API_KEY'] = previousKey;
+  });
+  t.mock.method(puppeteer, 'launch', async () => { throw new Error('no browser'); });
+
+  t.mock.method(dns, 'lookup', async () => [{ address: '93.184.216.34', family: 4 }]);
+  t.mock.method(http, 'request', (_options: unknown, callback?: (res: http.IncomingMessage) => void) => {
+    const req = new EventEmitter() as http.ClientRequest;
+    req.end = (() => {
+      const res = new PassThrough() as unknown as http.IncomingMessage;
+      res.statusCode = 200;
+      res.rawHeaders = ['content-type', 'text/html'];
+      callback?.(res);
+      (res as unknown as PassThrough).end('<html>Grandma soup, no schema</html>');
+      return req;
+    }) as http.ClientRequest['end'];
+    req.destroy = (() => req) as http.ClientRequest['destroy'];
+    return req;
+  });
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
+    const body = JSON.parse(String(init.body));
+    requests.push(body);
+    const reply = openai(body);
+    return Response.json(reply.body, { status: reply.status ?? 200 });
+  });
+
+  const recipe = scrapeRecipe('http://recipe.example.test/soup', () => {});
+  return { recipe, requests };
+}
+
+const completion = (content: string) => ({
+  body: { id: 'c1', object: 'chat.completion', choices: [{ index: 0, message: { role: 'assistant', content } }] },
+});
+
+for (const empty of [false, true]) {
+  test(`AI fallback accepts the ${empty ? 'emptiest' : 'fullest'} answer its own strict schema allows`, async (t) => {
+    const { recipe } = await scrapeWithFakeOpenAI(t, (body) => {
+      assert.equal(body.response_format.type, 'json_schema');
+      assert.equal(body.response_format.json_schema.strict, true);
+      const { schema } = body.response_format.json_schema;
+      assertStrictSchema(schema);
+      return completion(JSON.stringify(answerFor(schema, empty)));
+    });
+
+    const { name, prepTime, servings, recipeIngredient, recipeInstructions, nutrition } = await recipe;
+    assert.deepEqual({ name, prepTime, servings }, { name: 'filled', prepTime: 7, servings: 7 });
+    assert.deepEqual(recipeIngredient, empty ? undefined : ['filled']);
+    assert.deepEqual(recipeInstructions, empty ? undefined : ['filled']);
+    assert.equal(nutrition?.sodiumContent, empty ? undefined : 'filled');
+  });
+}
+
+for (const [label, error] of [
+  ['by name', { message: 'Unsupported parameter.', param: 'response_format', code: 'unsupported_parameter' }],
+  ['in the message only', { message: "Invalid parameter: 'response_format' of type 'json_schema' is not supported with this model.", param: null, code: null }],
+] as const) {
+  test(`AI fallback retries without response_format when the API rejects it ${label}`, async (t) => {
+    const { recipe, requests } = await scrapeWithFakeOpenAI(t, (body) => (
+      body.response_format
+        ? { status: 400, body: { error: { type: 'invalid_request_error', ...error } } }
+        : completion('```json\n{"name":"Grandma soup","recipeIngredient":["1 onion"]}\n```')
+    ));
+
+    assert.equal((await recipe).name, 'Grandma soup');
+    assert.equal(requests.length, 2);
+    assert.deepEqual(requests[1].messages, requests[0].messages);
+  });
+}
+
+test('AI fallback retries only once, and only for response_format', async (t) => {
+  const always = await scrapeWithFakeOpenAI(t, () => ({
+    status: 400, body: { error: { message: 'response_format is not supported', param: 'response_format' } },
+  }));
+  await assert.rejects(always.recipe, /response_format/);
+  assert.equal(always.requests.length, 2);
+  t.mock.restoreAll();
+
+  const other = await scrapeWithFakeOpenAI(t, () => ({
+    status: 400, body: { error: { message: 'Context length exceeded.', param: 'messages' } },
+  }));
+  await assert.rejects(other.recipe, /Context length/);
+  assert.equal(other.requests.length, 1);
+});
+
+test('AI fallback still rejects a wrongly shaped answer after dropping response_format', async (t) => {
+  const { recipe } = await scrapeWithFakeOpenAI(t, (body) => (
+    body.response_format
+      ? { status: 400, body: { error: { message: 'no', param: 'response_format' } } }
+      : completion('{"name":"Soup","prepTime":"PT30M"}')
+  ));
+  await assert.rejects(recipe, /shape mismatch at prepTime/);
 });

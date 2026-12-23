@@ -806,6 +806,57 @@ export const aiRecipeSchema = z.object({
     .nullish(),
 });
 
+const nullableString = { type: ['string', 'null'] };
+const NUTRITION_PROPERTIES = Object.fromEntries(
+  Object.keys(aiRecipeSchema.shape.nutrition.unwrap().unwrap().shape).map((key) => [key, nullableString]),
+);
+
+/**
+ * Structured-output schema sent to OpenAI. Strict mode needs every property
+ * listed as required, so this is narrower than `aiRecipeSchema`, which still
+ * validates the answer.
+ */
+const AI_RESPONSE_FORMAT: OpenAI.ResponseFormatJSONSchema = {
+  type: 'json_schema',
+  json_schema: {
+    name: 'recipe',
+    strict: true,
+    schema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string' },
+        description: { type: 'string' },
+        prepTime: { type: 'number' },
+        cookTime: { type: 'number' },
+        totalTime: { type: 'number' },
+        servings: { type: 'number' },
+        recipeIngredient: { type: 'array', items: { type: 'string' } },
+        recipeInstructions: { type: 'array', items: { type: 'string' } },
+        nutrition: {
+          anyOf: [
+            {
+              type: 'object',
+              properties: NUTRITION_PROPERTIES,
+              required: Object.keys(NUTRITION_PROPERTIES),
+              additionalProperties: false,
+            },
+            { type: 'null' },
+          ],
+        },
+      },
+      required: Object.keys(aiRecipeSchema.shape),
+      additionalProperties: false,
+    },
+  },
+};
+
+/** True when the API refused the request because of `response_format`. */
+function rejectsResponseFormat(error: unknown): boolean {
+  return error instanceof OpenAI.APIError
+    && error.status === 400
+    && (error.param?.startsWith('response_format') || /response_format|json_schema/i.test(error.message));
+}
+
 /**
  * Parse + validate the raw AI response content. Throws a clear error if the
  * content is not valid JSON or does not match the expected recipe shape.
@@ -813,7 +864,8 @@ export const aiRecipeSchema = z.object({
 export function parseAiRecipeResponse(content: string): Record<string, unknown> {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(content);
+    // Without a response format, models often wrap JSON in a Markdown code fence.
+    parsed = JSON.parse(content.trim().replace(/^```(?:json)?\s*|\s*```$/gi, ''));
   } catch {
     throw new Error('AI response was invalid JSON');
   }
@@ -880,24 +932,34 @@ async function scrapeWithAI(url: string, pageSource: string, signal?: AbortSigna
   const modelOptions = getOpenAIModelOptions();
   let response: OpenAI.Chat.Completions.ChatCompletion;
 
+  const request: OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming = {
+    ...modelOptions,
+    messages: [
+      {
+        role: 'system',
+        content: AI_SYSTEM_PROMPT,
+      },
+      {
+        role: 'user',
+        content:
+          `Recipe URL: ${url}\n\n` +
+          'Page content:\n' +
+          pageSource,
+      },
+    ],
+  };
+
   try {
-    response = await client.chat.completions.create({
-      ...modelOptions,
-      messages: [
-        {
-          role: 'system',
-          content: AI_SYSTEM_PROMPT,
-        },
-        {
-          role: 'user',
-          content:
-            `Recipe URL: ${url}\n\n` +
-            'Page content:\n' +
-            pageSource,
-        },
-      ],
-      response_format: { type: 'json_object' },
-    }, { signal: timedSignal });
+    try {
+      response = await client.chat.completions.create(
+        { ...request, response_format: AI_RESPONSE_FORMAT },
+        { signal: timedSignal },
+      );
+    } catch (error) {
+      if (!rejectsResponseFormat(error)) throw error;
+      // The model does not take this parameter. The prompt already asks for JSON.
+      response = await client.chat.completions.create(request, { signal: timedSignal });
+    }
   } catch (error) {
     if (timedSignal.aborted) {
       throw formatTimeoutError('AI recipe extraction timed out', signal);
