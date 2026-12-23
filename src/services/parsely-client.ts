@@ -205,13 +205,26 @@ export class ParselyClient {
     headers: Record<string, string> = {},
   ): Promise<Response> {
     const timeout = AbortSignal.timeout(timeoutMs);
-    const response = await this.fetchImpl(`${this.baseUrl}${path}`, {
-      method: 'POST',
-      headers: this.authHeaders(headers),
-      body: JSON.stringify(body),
-      redirect: 'manual',
-      signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
-    });
+    let response: Response;
+    try {
+      response = await this.fetchImpl(`${this.baseUrl}${path}`, {
+        method: 'POST',
+        headers: this.authHeaders(headers),
+        body: JSON.stringify(body),
+        redirect: 'manual',
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      });
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      const { host } = new URL(this.baseUrl);
+      throw new ParselyApiError(
+        timeout.aborted
+          ? `${host} took too long to respond. Please try again.`
+          : `Could not reach ${host}. Check your internet connection.`,
+        0,
+        'network',
+      );
+    }
     if (response.status >= 300 && response.status < 400) {
       throw new ParselyApiError(
         `${new URL(this.baseUrl).origin} redirected the request, so your API key was not sent on. Check the API URL.`,

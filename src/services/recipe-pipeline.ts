@@ -49,12 +49,8 @@ export interface ParsePipelineResult {
 
 /** Parsely could not serve the request at all, as opposed to rejecting it. */
 function isCloudUnavailable(error: unknown): boolean {
-  if (error instanceof ParselyApiError) return error.status === 404 || error.status >= 500;
-  if (!(error instanceof Error)) return false;
-  if (error.name === 'AbortError') return false;
-  if (error.name === 'TimeoutError') return true;
-  return error instanceof TypeError
-    || /fetch failed|ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|network/i.test(error.message);
+  return error instanceof ParselyApiError
+    && (error.code === 'network' || error.status === 404 || error.status >= 500);
 }
 
 export async function resolveAndParseRecipe(

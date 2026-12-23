@@ -460,6 +460,26 @@ test('a read falls back to local extraction when the cloud cannot serve it, but 
   }
 });
 
+test('an unreachable server is named, and a read still works locally', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'parsely-offline-'));
+  const options = {
+    ...loggedInEnv('https://parsely.us', dir),
+    fetchImpl: async () => { throw new TypeError('fetch failed'); },
+    scrapeLocalUrl: async () => ({ ...localRecipe }),
+  };
+  const out = createCaptureStream();
+  const err = createCaptureStream();
+  try {
+    await assert.rejects(runCliCommand(parseCommand(['list']), options), /Could not reach parsely\.us/);
+    await runCliCommand(parseCommand(['https://example.com/soup', '--json']), {
+      ...options, stdout: out.stream, stderr: err.stream,
+    });
+    assert.equal(JSON.parse(out.read()).title, 'Local Soup');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('redirects are refused so the key never follows them', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'parsely-redirect-'));
   let targetHits = 0;
