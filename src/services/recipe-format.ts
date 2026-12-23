@@ -81,6 +81,7 @@ export function fromMcpRecipeDetail(detail: CookbookRecipeDetail): Recipe {
     video: detail.video ?? undefined,
     notes: detail.notes ?? undefined,
     personalNotes: detail.personalNotes ?? undefined,
+    revision: detail.revision,
     truncated: detail.truncated,
     createdAt: new Date(detail.createdAt).toISOString(),
     saved: true,
@@ -145,10 +146,12 @@ export function formatRecipeJson(recipe: Recipe): string {
     video: recipe.video ?? null,
     createdAt: recipe.createdAt ?? new Date().toISOString(),
     saved: recipe.saved ?? false,
-    isPrivate: recipe.isPrivate ?? false,
+    // The cookbook does not say whether a saved recipe is private.
+    isPrivate: recipe.isPrivate ?? (recipe.source === 'cookbook' ? null : false),
     folderId: recipe.folderId ?? null,
     notes: recipe.notes ?? null,
     personalNotes: recipe.personalNotes ?? null,
+    revision: recipe.revision ?? null,
     truncated: recipe.truncated ?? false,
     source: recipe.source,
   };

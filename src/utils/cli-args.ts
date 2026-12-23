@@ -1,4 +1,20 @@
+import { CliError, EXIT_CODES } from './errors.js';
+
+/** Commands that change or organize the signed-in user's cookbook. */
+export type CookbookCommand = { json: boolean; apiUrl?: string } & (
+  | { kind: 'edit'; recipeId: string; fields: Record<string, unknown>; input?: string }
+  | { kind: 'create'; fields: Record<string, unknown>; input?: string; folder?: string }
+  /** A null folder means All Recipes. */
+  | { kind: 'move'; recipeId: string; folder: string | null }
+  | { kind: 'remove'; recipeId: string; yes: boolean }
+  | { kind: 'folders' }
+  | { kind: 'folder-create'; name: string }
+  | { kind: 'folder-rename'; folder: string; name: string }
+  | { kind: 'folder-delete'; folder: string; yes: boolean }
+);
+
 export type CliCommand =
+  | CookbookCommand
   | { kind: 'help' }
   | { kind: 'version' }
   | { kind: 'login'; apiUrl?: string }
@@ -54,7 +70,108 @@ function parseLimit(value: string | undefined): number {
   return limit;
 }
 
+/** Flags for `edit` and `create`, named after the recipe fields they set. */
+const RECIPE_FIELD_FLAGS: Record<string, { field: string; type: 'text' | 'number' | 'list' }> = {
+  '--title': { field: 'title', type: 'text' },
+  '--description': { field: 'description', type: 'text' },
+  '--notes': { field: 'notes', type: 'text' },
+  '--personal-notes': { field: 'personalNotes', type: 'text' },
+  '--source-notes': { field: 'sourceNotes', type: 'text' },
+  '--revision': { field: 'expectedRevision', type: 'text' },
+  '--servings': { field: 'servings', type: 'number' },
+  '--prep-time': { field: 'prepTimeMinutes', type: 'number' },
+  '--cook-time': { field: 'cookTimeMinutes', type: 'number' },
+  '--total-time': { field: 'totalTimeMinutes', type: 'number' },
+  '--ingredient': { field: 'ingredients', type: 'list' },
+  '--step': { field: 'instructions', type: 'list' },
+  '--tag': { field: 'tags', type: 'list' },
+};
+
+function setRecipeField(fields: Record<string, unknown>, flag: string, value: string | undefined): void {
+  const { field, type } = RECIPE_FIELD_FLAGS[flag]!;
+  if (value === undefined) throw new Error(`Missing value after ${flag}.`);
+  if (type === 'text') {
+    fields[field] = value;
+  } else if (type === 'list') {
+    fields[field] = [...((fields[field] as string[] | undefined) ?? []), value];
+  } else {
+    if (!value.trim() || !Number.isFinite(Number(value))) {
+      throw new Error(`Invalid value for ${flag}. Expected a number.`);
+    }
+    fields[field] = Number(value);
+  }
+}
+
+const FOLDERS_USAGE = 'Usage: parsely folders [create <name> | rename <folder> <new name> | delete <folder>]. '
+  + 'Quote names that contain spaces.';
+
+function parseCookbookCommand(
+  name: string | undefined,
+  args: string[],
+  options: {
+    fields: Record<string, unknown>;
+    input?: string;
+    folder?: string;
+    noFolder: boolean;
+    yes: boolean;
+    json: boolean;
+    apiUrl?: string;
+  },
+): CookbookCommand | null {
+  const { fields, input, folder, noFolder, yes, json, apiUrl } = options;
+  const common = { json, apiUrl };
+  const expect = (count: number, usage: string) => {
+    if (args.length !== count || args.some((arg) => !arg.trim())) throw new Error(usage);
+  };
+
+  if (name === 'edit') {
+    expect(1, 'Usage: parsely edit <recipeId> [--title <text>] [--input <file|->] ...');
+    return { kind: 'edit', recipeId: args[0]!, fields, input, ...common };
+  }
+  if (name === 'create') {
+    expect(0, 'Usage: parsely create --title <text> --ingredient <line> --step <line>, or --input <file|->');
+    return { kind: 'create', fields, input, folder, ...common };
+  }
+  if (name === 'move') {
+    const usage = 'Usage: parsely move <recipeId> --folder <name|id>, or --no-folder for All Recipes';
+    expect(1, usage);
+    if (Boolean(folder) === noFolder) throw new Error(usage);
+    return { kind: 'move', recipeId: args[0]!, folder: folder || null, ...common };
+  }
+  if (name === 'remove') {
+    expect(1, 'Usage: parsely remove <recipeId> [--yes]');
+    return { kind: 'remove', recipeId: args[0]!, yes, ...common };
+  }
+  if (name === 'folders') {
+    const action = args.shift();
+    if (action === undefined) return { kind: 'folders', ...common };
+    if (action === 'create') {
+      expect(1, FOLDERS_USAGE);
+      return { kind: 'folder-create', name: args[0]!, ...common };
+    }
+    if (action === 'rename') {
+      expect(2, FOLDERS_USAGE);
+      return { kind: 'folder-rename', folder: args[0]!, name: args[1]!, ...common };
+    }
+    if (action === 'delete') {
+      expect(1, FOLDERS_USAGE);
+      return { kind: 'folder-delete', folder: args[0]!, yes, ...common };
+    }
+    throw new Error(FOLDERS_USAGE);
+  }
+  return null;
+}
+
+/** Read the command line. Every mistake in it is a usage error. */
 export function parseCliArgs(argv: string[]): CliCommand {
+  try {
+    return parseArgs(argv);
+  } catch (error) {
+    throw new CliError((error as Error).message, EXIT_CODES.usage);
+  }
+}
+
+function parseArgs(argv: string[]): CliCommand {
   let help = false;
   let version = false;
   let json = false;
@@ -67,6 +184,10 @@ export function parseCliArgs(argv: string[]): CliCommand {
   let limit: number | undefined;
   let cursor: string | undefined;
   let apiUrl: string | undefined;
+  let yes = false;
+  let noFolder = false;
+  let input: string | undefined;
+  const fields: Record<string, unknown> = {};
 
   const positionals: string[] = [];
 
@@ -153,6 +274,30 @@ export function parseCliArgs(argv: string[]): CliCommand {
       apiUrl = arg.slice('--api-url='.length);
       continue;
     }
+    if (arg === '--yes' || arg === '-y') {
+      yes = true;
+      continue;
+    }
+    if (arg === '--no-folder') {
+      noFolder = true;
+      continue;
+    }
+    if (arg === '--input') {
+      const next = argv[++i];
+      if (!next) throw new Error('Missing file path or - after --input.');
+      input = next;
+      continue;
+    }
+    if (arg.startsWith('--input=')) {
+      input = arg.slice('--input='.length);
+      continue;
+    }
+    const equals = arg.indexOf('=');
+    const flag = equals === -1 ? arg : arg.slice(0, equals);
+    if (Object.hasOwn(RECIPE_FIELD_FLAGS, flag)) {
+      setRecipeField(fields, flag, equals === -1 ? argv[++i] : arg.slice(equals + 1));
+      continue;
+    }
     if (arg === '-') {
       positionals.push('-');
       continue;
@@ -168,6 +313,21 @@ export function parseCliArgs(argv: string[]): CliCommand {
   if (version) return { kind: 'version' };
 
   const [first, ...rest] = positionals;
+
+  const takesFields = first === 'edit' || first === 'create';
+  if (!takesFields && (input !== undefined || Object.keys(fields).length > 0)) {
+    throw new Error('Recipe fields and --input only apply to `parsely edit` and `parsely create`.');
+  }
+  const cookbookCommand = parseCookbookCommand(first, rest, { fields, input, folder, noFolder, yes, json, apiUrl });
+  if (cookbookCommand) {
+    if (output !== undefined || markdown) {
+      throw new Error(`--output and --markdown do not apply to \`parsely ${first}\`. Use --json.`);
+    }
+    if (folder !== undefined && first !== 'create' && first !== 'move') {
+      throw new Error(`--folder does not apply to \`parsely ${first}\`.`);
+    }
+    return cookbookCommand;
+  }
 
   if (first === 'login') {
     if (rest.length > 0) {
@@ -248,17 +408,7 @@ export function shouldBypassInteractiveTui(
   command: CliCommand,
   options: { stdoutIsTTY: boolean; stdinIsTTY: boolean },
 ): boolean {
-  if (
-    command.kind === 'help'
-    || command.kind === 'version'
-    || command.kind === 'login'
-    || command.kind === 'logout'
-    || command.kind === 'status'
-    || command.kind === 'list'
-    || command.kind === 'search'
-  ) {
-    return true;
-  }
+  if (command.kind !== 'get' && command.kind !== 'parse') return true;
 
   if (command.kind === 'get') {
     return command.json || command.markdown || Boolean(command.output) || !options.stdoutIsTTY;

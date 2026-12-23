@@ -68,6 +68,8 @@ export interface Recipe {
   folderId?: string | null;
   notes?: string | null;
   personalNotes?: string | null;
+  /** Identifies this version of the text; `edit` needs it to replace lists. */
+  revision?: string;
   /** True when Parsely shortened the recipe to fit its response limits. */
   truncated?: boolean;
   source: 'browser' | 'ai' | 'cloud' | 'cookbook';

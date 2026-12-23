@@ -21,7 +21,9 @@ import {
 } from './services/recipe-format.js';
 import { resolveAndParseRecipe } from './services/recipe-pipeline.js';
 import type { Recipe, scrapeRecipe } from './services/scraper.js';
+import { runCookbookCommand } from './cookbook-commands.js';
 import type { CliCommand } from './utils/cli-args.js';
+import { CliError, EXIT_CODES } from './utils/errors.js';
 
 export interface CliCommandExecutionOptions {
   stdout?: Writable;
@@ -132,8 +134,9 @@ function requireCredentials(
 ) {
   const creds = loadCredentials({ env, ...credentialOptions });
   if (!creds) {
-    throw new Error(
+    throw new CliError(
       'Not logged in to Parsely. Run `parsely login` or set the PARSELY_API_KEY environment variable.',
+      EXIT_CODES.auth,
     );
   }
   return creds;
@@ -338,9 +341,20 @@ export async function runCliCommand(
     return {};
   }
 
+  if (command.kind !== 'parse') {
+    const creds = requireCredentials(credOpts, env);
+    const client = new ParselyClient({
+      apiKey: creds.apiKey,
+      baseUrl: resolveCredentialBaseUrl(creds, command.apiUrl, env),
+      fetchImpl: options.fetchImpl,
+    });
+    await runCookbookCommand(command, client, { stdout, stderr, stdin, stdinIsTTY, cwd });
+    return {};
+  }
+
   // Non-interactive `parse` command
   if (command.folder && !command.save) {
-    throw new Error('--folder only applies when saving. Add --save.');
+    throw new CliError('--folder only applies when saving. Add --save.', EXIT_CODES.usage);
   }
 
   const result = await resolveAndParseRecipe(command.input, {

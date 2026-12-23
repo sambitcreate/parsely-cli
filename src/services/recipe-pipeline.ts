@@ -16,6 +16,7 @@ import {
   type Recipe,
   type ScrapeStatus,
 } from './scraper.js';
+import { CliError, EXIT_CODES } from '../utils/errors.js';
 import {
   classifyRecipeInput,
   readLocalInputPayload,
@@ -130,8 +131,9 @@ export async function resolveAndParseRecipe(
     }
 
     if (options.save) {
-      throw new Error(
+      throw new CliError(
         'Saving to your Parsely cookbook requires authentication. Run `parsely login` or set PARSELY_API_KEY.',
+        EXIT_CODES.auth,
       );
     }
 
@@ -168,8 +170,9 @@ export async function resolveAndParseRecipe(
       }
     }
 
-    throw new Error(
+    throw new CliError(
       'Local file, image, PDF, and stdin parsing requires a Parsely account. Run `parsely login` or set PARSELY_API_KEY.',
+      EXIT_CODES.auth,
     );
   }
 

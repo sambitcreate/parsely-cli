@@ -2,6 +2,7 @@
 import { createRequire } from 'node:module';
 import { sanitizeTerminalText } from './utils/helpers.js';
 import { parseCliArgs, shouldBypassInteractiveTui } from './utils/cli-args.js';
+import { exitCodeForError } from './utils/errors.js';
 import { runCliCommand } from './cli-commands.js';
 import { runCli } from './cli-runtime.js';
 
@@ -19,6 +20,12 @@ const HELP_TEXT = `
     parsely list [--folder <name|id> | --favorites | --pinned] [--limit <n>] [--cursor <c>] [--json|--markdown]
     parsely search <query> [--limit <n>] [--json|--markdown]
     parsely get <recipeId> [--json|--markdown] [--output <file>]
+    parsely create --title <t> --ingredient <line>... --step <line>... [--folder <name|id>] [--json]
+    parsely edit <recipeId> [fields] [--input <file|->] [--revision <r>] [--json]
+    parsely move <recipeId> (--folder <name|id> | --no-folder) [--json]
+    parsely remove <recipeId> [--yes] [--json]
+    parsely folders [--json]
+    parsely folders create <name> | rename <name|id> <new name> | delete <name|id> [--yes] [--json]
 
   INPUTS
     url    Public HTTP/HTTPS recipe URL
@@ -28,15 +35,30 @@ const HELP_TEXT = `
   OPTIONS
     --save, -s          Save parsed recipe to your Parsely cookbook
                         (recipes from files, images, PDFs, and stdin stay private to you)
-    --folder, -f <ref>  With --save: put the recipe in this folder (name or ID)
+    --folder, -f <ref>  With --save, \`create\`, or \`move\`: put the recipe in this folder
+                        (name or ID)
     --json              Output the recipe as JSON (bypasses TUI)
     --markdown, --md    Output formatted Markdown (bypasses TUI)
     --output, -o <path> Write JSON or Markdown output to a file (bypasses TUI)
     --limit <n>         Results per page, 1 to 20
     --cursor <c>        Next page of \`list\`, from nextCursor in its JSON output
+    --yes, -y           Skip the question before \`remove\` and \`folders delete\`
+                        (required when stdin is not a terminal)
     --api-url <url>     Override Parsely API base URL (default: https://parsely.us)
     --help, -h          Show this help message
     --version, -v       Show CLI version
+
+  RECIPE FIELDS (edit and create)
+    --title, --description, --servings <n>
+    --ingredient <line>, --step <line>   Repeat once per line, in order. In \`edit\` they replace
+                                         the whole list and need --revision, from \`get --json\`
+    edit only:   --notes, --personal-notes
+    create only: --prep-time, --cook-time, --total-time <minutes>, --tag <tag>, --source-notes
+    --input <file|->    Read the fields as a JSON object: title, description, servings,
+                        ingredients, instructions (lists of strings), and for edit: notes,
+                        personalNotes, expectedRevision; for create: prepTimeMinutes,
+                        cookTimeMinutes, totalTimeMinutes, tags, sourceNotes, folderId.
+                        Flags win over the file.
 
   AUTHENTICATION
     Run \`parsely login\` and paste a personal Parsely API key (parsely_mcp_v1_...),
@@ -47,7 +69,11 @@ const HELP_TEXT = `
 
   EXIT CODES
     0  Success
-    1  Error, not logged in (status), or recipe not saved (--save)
+    1  Error, cancelled, \`status\` while logged out, or recipe not saved (--save)
+    2  Invalid command or options, or --yes is needed
+    3  Not logged in, key rejected, or key is read-only
+    4  Recipe or folder not found
+    5  Conflict: the recipe changed since you read it, or the folder name is taken
     Results go to stdout; messages and errors go to stderr.
 
   TUI SHORTCUTS
@@ -108,5 +134,5 @@ process.stdout.on('error', (error: NodeJS.ErrnoException) => {
 
 main().catch((error) => {
   console.error(error instanceof Error ? sanitizeTerminalText(error.message) : 'Unexpected error');
-  process.exit(1);
+  process.exit(exitCodeForError(error));
 });

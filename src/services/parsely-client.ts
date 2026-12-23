@@ -1,5 +1,6 @@
 import { createRequire } from 'node:module';
 import { DEFAULT_PARSELY_API_URL, isValidParselyApiKey } from './credentials.js';
+import type { CreateRecipeInput, EditRecipeInput } from '../cookbook-commands.js';
 import { sanitizeJsonStrings, sanitizeTerminalText } from '../utils/helpers.js';
 
 const { version: CLI_VERSION } = createRequire(import.meta.url)('../../package.json') as { version: string };
@@ -155,6 +156,9 @@ const ERROR_CODE_MESSAGES: Record<string, string> = {
   service_unavailable: 'Parsely is temporarily unavailable. Please try again.',
   not_found: 'This Parsely server does not offer the CLI connection.',
 };
+
+const INVALID_FOLDER_NAME = 'Parsely did not accept this folder name.';
+const INVALID_RECIPE_INPUT = 'Parsely did not accept this recipe ID or its new values.';
 
 interface JsonRpcResponse {
   jsonrpc?: string;
@@ -322,6 +326,42 @@ export class ParselyClient {
     throw new ParselyApiError(`Unexpected MCP response for ${name}`, 502);
   }
 
+  /**
+   * Call a tool that changes the cookbook. The server hides these tools from
+   * read-only keys and answers bad arguments in protocol terms, so explain both.
+   */
+  private async callWriteTool<T>(
+    name: string,
+    args: Record<string, unknown>,
+    invalidMessage: string,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    try {
+      return await this.callMcpTool<T>(name, args, signal);
+    } catch (error) {
+      if (!(error instanceof ParselyApiError)) throw error;
+      if (error.message === `MCP error -32602: Tool ${name} not found`) {
+        const { access } = await this.checkConnectionStatus(signal);
+        if (access === 'cookbook-read-write') {
+          throw new ParselyApiError('This Parsely server does not support this command yet.', 400, 'unsupported');
+        }
+        throw new ParselyApiError(
+          'This API key is read-only. Create a key with full access in Parsely under Settings > AI apps, then run `parsely login`.',
+          403,
+          'insufficient_scope',
+        );
+      }
+      const [, details] = error.message.match(/^MCP error -32602: Input validation error: Invalid arguments for tool \S+: ([\s\S]+)$/) ?? [];
+      if (details) {
+        throw new ParselyApiError(`Parsely did not accept this input: ${details}`, 400, 'invalid_request');
+      }
+      if (error.message === 'The cookbook tool input is invalid.') {
+        throw new ParselyApiError(invalidMessage, error.status, error.code);
+      }
+      throw error;
+    }
+  }
+
   async initialize(signal?: AbortSignal): Promise<void> {
     try {
       await this.mcpRequest(
@@ -389,8 +429,7 @@ export class ParselyClient {
     return await this.callMcpTool('parsely_list_folders', args, signal);
   }
 
-  async resolveFolderId(folderNameOrId: string, signal?: AbortSignal): Promise<string> {
-    const trimmed = folderNameOrId.trim();
+  async listAllFolders(signal?: AbortSignal): Promise<CookbookFolderSummary[]> {
     const folders: CookbookFolderSummary[] = [];
     let cursor: string | undefined;
     do {
@@ -398,19 +437,88 @@ export class ParselyClient {
       folders.push(...page.folders);
       cursor = page.hasMore && page.nextCursor ? page.nextCursor : undefined;
     } while (cursor);
+    return folders;
+  }
 
-    const byId = folders.find((folder) => folder.folderId === trimmed);
-    if (byId) return byId.folderId;
+  /** Find a folder by ID, exact name, or name ignoring case. */
+  async resolveFolder(folderNameOrId: string, signal?: AbortSignal): Promise<CookbookFolderSummary> {
+    const trimmed = folderNameOrId.trim();
+    const folders = await this.listAllFolders(signal);
+
+    const exact = folders.find((folder) => folder.folderId === trimmed)
+      ?? folders.find((folder) => folder.name.trim() === trimmed);
+    if (exact) return exact;
 
     const lower = trimmed.toLowerCase();
-    const byName = folders.find((folder) => folder.name.trim().toLowerCase() === lower);
-    if (byName) return byName.folderId;
+    const matches = folders.filter((folder) => folder.name.trim().toLowerCase() === lower);
+    if (matches.length > 1) {
+      throw new ParselyApiError(
+        `More than one folder is named "${trimmed}". Match the capitals exactly, or use an ID from \`parsely folders\`.`,
+        400,
+        'ambiguous_folder',
+      );
+    }
+    if (matches[0]) return matches[0];
 
     throw new ParselyApiError(
       `Folder "${trimmed}" not found in your Parsely cookbook.`,
       404,
       'invalid_folder',
     );
+  }
+
+  async resolveFolderId(folderNameOrId: string, signal?: AbortSignal): Promise<string> {
+    return (await this.resolveFolder(folderNameOrId, signal)).folderId;
+  }
+
+  async createFolder(name: string): Promise<{ folder: CookbookFolderSummary; created: boolean }> {
+    return await this.callWriteTool('parsely_create_folder', { name }, INVALID_FOLDER_NAME);
+  }
+
+  async renameFolder(folderId: string, name: string): Promise<{ folder: CookbookFolderSummary; changed: boolean }> {
+    return await this.callWriteTool('parsely_rename_folder', { folderId, name }, INVALID_FOLDER_NAME);
+  }
+
+  async deleteFolder(folderId: string): Promise<{ folderId: string; name: string; deleted: true }> {
+    return await this.callWriteTool('parsely_delete_folder', { folderId }, 'Parsely did not accept this folder ID.');
+  }
+
+  async editRecipe(
+    recipeId: string,
+    input: EditRecipeInput,
+  ): Promise<{ recipe: CookbookRecipeDetail; changed: boolean }> {
+    try {
+      return await this.callWriteTool('parsely_edit_recipe', { recipeId, ...input }, INVALID_RECIPE_INPUT);
+    } catch (error) {
+      if (error instanceof ParselyApiError && error.code === 'conflict') {
+        throw new ParselyApiError(
+          `The recipe changed since you read it. Run \`parsely get ${recipeId} --json\` again and redo the edit.`,
+          error.status,
+          error.code,
+        );
+      }
+      throw error;
+    }
+  }
+
+  async createRecipe(input: CreateRecipeInput): Promise<{ recipe: CookbookRecipeDetail }> {
+    try {
+      return await this.callWriteTool('parsely_create_recipe', { ...input }, INVALID_RECIPE_INPUT);
+    } catch (error) {
+      if (error instanceof ParselyApiError && error.code === 'network') {
+        // Creating twice makes two recipes, and the first request may have landed.
+        throw new ParselyApiError(
+          `${error.message} Check \`parsely list\` before you retry, in case the recipe was already created.`,
+          error.status,
+          error.code,
+        );
+      }
+      throw error;
+    }
+  }
+
+  async removeRecipe(recipeId: string): Promise<{ recipeId: string; title: string; removed: true }> {
+    return await this.callWriteTool('parsely_remove_recipe', { recipeId }, INVALID_RECIPE_INPUT);
   }
 
   async updateRecipe(
@@ -422,7 +530,7 @@ export class ParselyClient {
     },
     signal?: AbortSignal,
   ): Promise<{ recipeId: string; folderId: string | null; changed: boolean }> {
-    return await this.callMcpTool('parsely_update_recipe', { recipeId, ...patch }, signal);
+    return await this.callWriteTool('parsely_update_recipe', { recipeId, ...patch }, INVALID_RECIPE_INPUT, signal);
   }
 
   async parseUrl(
