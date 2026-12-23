@@ -238,9 +238,16 @@ test('end-to-end CLI flow: login, status, list, search, get, URL save, local mul
     {
       const out = createCaptureStream();
       const err = createCaptureStream();
-      const cmd = parseCliArgs(['login', TEST_API_KEY, '--api-url', server.baseUrl]);
+      const cmd = parseCliArgs(['login', '--api-url', server.baseUrl]);
       assert.equal(cmd.kind, 'login');
-      await runCliCommand(cmd, { stdout: out.stream, stderr: err.stream, credentialOptions: credOpts, env: {} });
+      await runCliCommand(cmd, {
+        stdout: out.stream,
+        stderr: err.stream,
+        stdin: Readable.from([`${TEST_API_KEY}\n`]),
+        stdinIsTTY: false,
+        credentialOptions: credOpts,
+        env: {},
+      });
       assert.match(out.read(), /Logged in to Parsely/);
       assert.equal(out.read().includes(ENTER_ALT_SCREEN), false);
     }
@@ -395,6 +402,171 @@ test('unauthenticated public URL falls back to local scraper without requiring O
     assert.equal(parsed.source, 'browser');
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+function loggedInEnv(apiUrl: string, dir: string) {
+  const env = { PARSELY_API_KEY: TEST_API_KEY, PARSELY_API_URL: apiUrl };
+  return { env, credentialOptions: { configDir: dir, keychainBackend: null, env } };
+}
+
+function parseCommand(args: string[]) {
+  const command = parseCliArgs(args);
+  assert.ok(command.kind !== 'help' && command.kind !== 'version');
+  return command;
+}
+
+const localRecipe: Recipe = {
+  name: 'Local Soup',
+  prepTime: 0,
+  cookTime: 0,
+  totalTime: 0,
+  servings: 2,
+  recipeIngredient: ['1 cup broth'],
+  recipeInstructions: ['Heat broth.'],
+  source: 'browser',
+};
+
+test('a read falls back to local extraction when the cloud cannot serve it, but a rejected key or a save does not', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'parsely-fallback-'));
+  let status = 503;
+  let localCalls = 0;
+  const run = async (args: string[]) => {
+    const out = createCaptureStream();
+    const err = createCaptureStream();
+    await runCliCommand(parseCommand(args), {
+      ...loggedInEnv('https://parsely.us', dir),
+      stdout: out.stream,
+      stderr: err.stream,
+      fetchImpl: async () => Response.json({ error: 'nope' }, { status }),
+      scrapeLocalUrl: async () => {
+        localCalls += 1;
+        return { ...localRecipe };
+      },
+    });
+    return { out: out.read(), err: err.read() };
+  };
+
+  try {
+    const read = await run(['https://example.com/soup', '--json']);
+    assert.equal(JSON.parse(read.out).title, 'Local Soup');
+    assert.match(read.err, /Parsed locally/);
+    await assert.rejects(run(['https://example.com/soup', '--json', '--save']), /nope/);
+    status = 401;
+    await assert.rejects(run(['https://example.com/soup', '--json']), /nope/);
+    assert.equal(localCalls, 1);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('redirects are refused so the key never follows them', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'parsely-redirect-'));
+  let targetHits = 0;
+  const target = http.createServer((_req, res) => {
+    targetHits += 1;
+    res.end('{}');
+  });
+  const origin = http.createServer((_req, res) => {
+    res.writeHead(307, { Location: `http://127.0.0.1:${(target.address() as { port: number }).port}/mcp` });
+    res.end();
+  });
+  await new Promise<void>((done) => target.listen(0, '127.0.0.1', done));
+  await new Promise<void>((done) => origin.listen(0, '127.0.0.1', done));
+  try {
+    const url = `http://127.0.0.1:${(origin.address() as { port: number }).port}`;
+    await assert.rejects(
+      runCliCommand(parseCommand(['list']), loggedInEnv(url, dir)),
+      /redirected the request/,
+    );
+    assert.equal(targetHits, 0);
+  } finally {
+    await new Promise<void>((done) => origin.close(() => done()));
+    await new Promise<void>((done) => target.close(() => done()));
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('--save exits non-zero when the server parsed but did not save', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'parsely-unsaved-'));
+  const out = createCaptureStream();
+  const err = createCaptureStream();
+  try {
+    const result = await runCliCommand(parseCommand(['https://example.com/soup', '--save', '--json']), {
+      ...loggedInEnv('https://parsely.us', dir),
+      stdout: out.stream,
+      stderr: err.stream,
+      fetchImpl: async () => Response.json({
+        success: true, autoSaved: false, warning: 'Too many saves', recipe: SAMPLE_EPHEMERAL,
+      }),
+    });
+    assert.equal(result.exitCode, 1);
+    assert.equal(JSON.parse(out.read()).saved, false);
+    assert.match(err.read(), /Too many saves[\s\S]*not saved/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('server text cannot carry terminal escapes, and auth codes become instructions', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'parsely-escape-'));
+  const out = createCaptureStream();
+  try {
+    await runCliCommand(parseCommand(['search', 'soup', '--markdown']), {
+      ...loggedInEnv('https://parsely.us', dir),
+      stdout: out.stream,
+      fetchImpl: async () => Response.json({
+        jsonrpc: '2.0',
+        id: 1,
+        result: {
+          structuredContent: {
+            ok: true,
+            data: {
+              query: 'soup',
+              recipes: [{ recipeId: 'r1', title: '\u001b]52;c;ZXZpbA==\u0007Soup\u009b2J\nx', tags: [] }],
+            },
+          },
+        },
+      }),
+    });
+    assert.equal(out.read(), '- **Soup x** — `r1`\n');
+
+    await assert.rejects(
+      runCliCommand(parseCommand(['list']), {
+        ...loggedInEnv('https://parsely.us', dir),
+        fetchImpl: async () => Response.json({ error: 'invalid_token' }, { status: 401 }),
+      }),
+      /Run `parsely login`/,
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('status exits non-zero when logged out, and --output keeps stdout empty', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'parsely-status-'));
+  const credentialOptions = { configDir: dir, keychainBackend: null, env: {} };
+  try {
+    const out = createCaptureStream();
+    const status = await runCliCommand(parseCommand(['status', '--json']), { stdout: out.stream, credentialOptions, env: {} });
+    assert.equal(status.exitCode, 1);
+    assert.equal(JSON.parse(out.read()).authenticated, false);
+
+    const fileOut = createCaptureStream();
+    const fileErr = createCaptureStream();
+    await runCliCommand(parseCommand(['https://example.com/soup', '--json', '--output', 'soup.json']), {
+      cwd: dir,
+      stdout: fileOut.stream,
+      stderr: fileErr.stream,
+      credentialOptions,
+      env: {},
+      scrapeLocalUrl: async () => ({ ...localRecipe }),
+    });
+    assert.equal(fileOut.read(), '');
+    assert.match(fileErr.read(), /Wrote recipe/);
+    assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'soup.json'), 'utf8')).title, 'Local Soup');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });
 

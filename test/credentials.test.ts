@@ -8,6 +8,8 @@ import {
   isValidParselyApiKey,
   loadCredentials,
   maskApiKey,
+  resolveApiBaseUrl,
+  resolveCredentialBaseUrl,
   saveCredentials,
   type KeychainBackend,
 } from '../src/services/credentials.js';
@@ -130,4 +132,41 @@ test('maskApiKey redacts the secret body', () => {
   assert.ok(masked.startsWith('parsely_mcp_v1_'));
   assert.equal(masked.includes('b'.repeat(20)), false);
   assert.ok(masked.endsWith('bbbb'));
+});
+
+test('resolveApiBaseUrl requires https except on loopback', () => {
+  assert.equal(resolveApiBaseUrl(undefined, {}), 'https://parsely.us');
+  assert.equal(resolveApiBaseUrl('http://localhost:3000/', {}), 'http://localhost:3000');
+  assert.throws(() => resolveApiBaseUrl('http://parsely.us', {}), /https/);
+  assert.throws(() => resolveApiBaseUrl('http://localhost.evil.test', {}), /https/);
+  assert.throws(() => resolveApiBaseUrl('https://user:pass@parsely.us', {}), /username/);
+  assert.throws(() => resolveApiBaseUrl('parsely.us', {}), /Invalid Parsely API URL/);
+});
+
+test('a stored key is never sent to a server other than the one it was saved for', () => {
+  const stored = { apiKey: VALID_KEY, source: 'keychain' as const };
+  assert.throws(() => resolveCredentialBaseUrl(stored, 'https://evil.test', {}), /was not sent/);
+  assert.throws(
+    () => resolveCredentialBaseUrl(stored, undefined, { PARSELY_API_URL: 'https://evil.test' }),
+    /was not sent/,
+  );
+  assert.equal(resolveCredentialBaseUrl(stored, undefined, {}), 'https://parsely.us');
+  assert.equal(
+    resolveCredentialBaseUrl({ ...stored, apiUrl: 'https://staging.example.com' }, undefined, {}),
+    'https://staging.example.com',
+  );
+});
+
+test('an env key does not inherit the stored API URL, and rewriting the file tightens its mode', () => {
+  const dir = createTempDir();
+  const options = { configDir: dir, keychainBackend: null, env: {} };
+  try {
+    const { filePath } = saveCredentials(VALID_KEY, 'https://staging.example.com', options);
+    fs.chmodSync(filePath, 0o644);
+    saveCredentials(VALID_KEY, 'https://staging.example.com', options);
+    assert.equal(fs.statSync(filePath).mode & 0o777, 0o600);
+    assert.equal(loadCredentials({ ...options, env: { PARSELY_API_KEY: VALID_KEY } })?.apiUrl, undefined);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

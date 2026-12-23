@@ -1,6 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import {
+  exportRecipeMarkdown,
   formatRecipeJson,
   formatRecipeMarkdown,
   fromEphemeralRecipe,
@@ -103,4 +107,32 @@ test('fromMcpRecipeDetail converts cookbook detail to Recipe', () => {
   assert.equal(recipe.recipeId, 'rec_42');
   assert.equal(recipe.name, 'Lemon Tart');
   assert.deepEqual(recipe.recipeIngredient, ['3 lemons']);
+});
+
+test('fromMcpRecipeDetail reports the servings its ingredient amounts are for', () => {
+  const recipe = fromMcpRecipeDetail({
+    recipeId: 'r1', title: 'Soup', description: null, imageUrl: null, folderId: null,
+    isFavorite: false, isPinned: false, selectedServings: 8, totalTimeMinutes: null, tags: [],
+    createdAt: 1, updatedAt: 1, sourceUrl: null, prepTimeMinutes: null, cookTimeMinutes: null,
+    servings: 4, ingredients: [{ id: 'i1', text: '1 cup stock', checked: false }], instructions: [],
+    nutrition: null, difficulty: null, truncated: true, revision: 'v1', personalNotes: 'Less salt',
+  });
+  assert.equal(recipe.servings, 4);
+  assert.equal(JSON.parse(formatRecipeJson(recipe)).truncated, true);
+  assert.match(formatRecipeMarkdown(recipe), /## My notes\n\nLess salt/);
+});
+
+test('exportRecipeMarkdown never replaces an existing file', () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'parsely-export-')));
+  const previousCwd = process.cwd();
+  try {
+    process.chdir(dir);
+    fs.writeFileSync('readme.md', 'mine');
+    const target = exportRecipeMarkdown({ name: 'README', prepTime: 0, cookTime: 0, totalTime: 0, servings: 0, source: 'cloud' });
+    assert.equal(target, path.join(dir, 'readme-2.md'));
+    assert.equal(fs.readFileSync('readme.md', 'utf8'), 'mine');
+  } finally {
+    process.chdir(previousCwd);
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
 });

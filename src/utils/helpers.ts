@@ -90,6 +90,18 @@ export function sanitizeTerminalText(input: string): string {
   return sanitized.replace(CONTROL_CHAR_PATTERN, '');
 }
 
+/** Apply `sanitizeTerminalText` to every string in a parsed JSON value. */
+export function sanitizeJsonStrings<T>(value: T): T {
+  if (typeof value === 'string') return sanitizeTerminalText(value) as T;
+  if (Array.isArray(value)) return value.map((item) => sanitizeJsonStrings(item)) as T;
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [key, sanitizeJsonStrings(item)]),
+    ) as T;
+  }
+  return value;
+}
+
 export function sanitizeSingleLineInput(input: string): string {
   return input.replace(/[\r\n]+/g, '');
 }

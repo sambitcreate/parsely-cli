@@ -94,3 +94,23 @@ test('classifyRecipeInput and readLocalInputPayload handle stdin, markdown, and 
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('input rejects API keys, GIFs, and binary data on stdin', async () => {
+  const dir = createTempDir();
+  try {
+    const key = `parsely_mcp_v1_${'a'.repeat(16)}_${'b'.repeat(43)}`;
+    assert.throws(
+      () => classifyRecipeInput(key),
+      (error: unknown) => error instanceof Error && !error.message.includes(key),
+    );
+    const gif = path.join(dir, 'dish.gif');
+    fs.writeFileSync(gif, 'GIF89a');
+    assert.throws(() => classifyRecipeInput(gif), /Unsupported file extension/);
+    await assert.rejects(
+      readLocalInputPayload({ type: 'stdin' }, Readable.from([Buffer.from('%PDF-1.7')])),
+      /text only/,
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

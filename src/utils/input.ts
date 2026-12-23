@@ -4,10 +4,11 @@ import { basename, extname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Readable } from 'node:stream';
 import { normalizeRecipeUrl } from './helpers.js';
+import { isValidParselyApiKey } from '../services/credentials.js';
 import type { MultimodalKind, MultimodalParsePayload } from '../services/parsely-client.js';
 
 export const MAX_LOCAL_TEXT_BYTES = 200 * 1024; // 200 KB
-export const MAX_LOCAL_BINARY_BYTES = 6 * 1024 * 1024; // 6 MB
+export const MAX_LOCAL_BINARY_BYTES = 4 * 1024 * 1024; // 4 MB, the server's limit
 
 export type ClassifiedRecipeInput =
   | { type: 'url'; url: string }
@@ -29,7 +30,6 @@ const EXTENSION_MEDIA_MAP: Record<string, { kind: MultimodalKind; mimeType: stri
   '.jpeg': { kind: 'image', mimeType: 'image/jpeg' },
   '.png': { kind: 'image', mimeType: 'image/png' },
   '.webp': { kind: 'image', mimeType: 'image/webp' },
-  '.gif': { kind: 'image', mimeType: 'image/gif' },
   '.heic': { kind: 'image', mimeType: 'image/heic' },
   '.heif': { kind: 'image', mimeType: 'image/heif' },
 };
@@ -46,7 +46,6 @@ const MIME_TO_KIND: Record<string, MultimodalKind> = {
   'image/jpeg': 'image',
   'image/png': 'image',
   'image/webp': 'image',
-  'image/gif': 'image',
   'image/heic': 'image',
   'image/heif': 'image',
 };
@@ -118,6 +117,10 @@ export function classifyRecipeInput(
     throw new Error('No recipe URL, file path, or stdin provided.');
   }
 
+  if (isValidParselyApiKey(trimmed as unknown)) {
+    throw new Error('That looks like a Parsely API key, not a recipe. Run `parsely login` to use it.');
+  }
+
   // Handle file: URIs as local files — never rewrite to https://.
   if (/^file:/i.test(trimmed)) {
     let filePath: string;
@@ -176,7 +179,7 @@ function buildLocalFileClassification(
   const mapped = EXTENSION_MEDIA_MAP[ext];
   if (!mapped) {
     throw new Error(
-      `Unsupported file extension "${ext || '(none)'}". Supported formats: .txt, .md, .html, .json, .pdf, .jpg, .png, .webp, .gif, .heic.`,
+      `Unsupported file extension "${ext || '(none)'}". Supported formats: .txt, .md, .html, .json, .pdf, .jpg, .png, .webp, .heic.`,
     );
   }
   return {
@@ -232,6 +235,9 @@ export async function readLocalInputPayload(
 ): Promise<MultimodalParsePayload> {
   if (classified.type === 'stdin') {
     const buffer = await readStreamToBuffer(stdinStream, MAX_LOCAL_TEXT_BYTES);
+    if (buffer.includes(0) || buffer.subarray(0, 5).toString('latin1') === '%PDF-') {
+      throw new Error('Stdin accepts text only. Pass images and PDFs as file paths.');
+    }
     const text = buffer.toString('utf8').trim();
     if (!text) {
       throw new Error('No recipe content received on stdin.');

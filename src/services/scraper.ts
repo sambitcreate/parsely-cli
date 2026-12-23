@@ -66,6 +66,10 @@ export interface Recipe {
   saved?: boolean;
   isPrivate?: boolean;
   folderId?: string | null;
+  notes?: string | null;
+  personalNotes?: string | null;
+  /** True when Parsely shortened the recipe to fit its response limits. */
+  truncated?: boolean;
   source: 'browser' | 'ai' | 'cloud' | 'cookbook';
 }
 

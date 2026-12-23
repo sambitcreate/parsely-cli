@@ -1,12 +1,13 @@
 export type CliCommand =
   | { kind: 'help' }
   | { kind: 'version' }
-  | { kind: 'login'; apiKey?: string; apiUrl?: string }
+  | { kind: 'login'; apiUrl?: string }
   | { kind: 'logout' }
   | { kind: 'status'; json: boolean; apiUrl?: string }
   | {
       kind: 'list';
       limit?: number;
+      cursor?: string;
       folder?: string;
       favorites: boolean;
       pinned: boolean;
@@ -43,6 +44,16 @@ export type CliCommand =
       apiUrl?: string;
     };
 
+const MAX_LIMIT = 20;
+
+function parseLimit(value: string | undefined): number {
+  const limit = /^\d+$/.test(value ?? '') ? Number(value) : 0;
+  if (limit < 1 || limit > MAX_LIMIT) {
+    throw new Error(`Invalid value for --limit. Expected a number from 1 to ${MAX_LIMIT}.`);
+  }
+  return limit;
+}
+
 export function parseCliArgs(argv: string[]): CliCommand {
   let help = false;
   let version = false;
@@ -54,6 +65,7 @@ export function parseCliArgs(argv: string[]): CliCommand {
   let output: string | undefined;
   let folder: string | undefined;
   let limit: number | undefined;
+  let cursor: string | undefined;
   let apiUrl: string | undefined;
 
   const positionals: string[] = [];
@@ -114,20 +126,21 @@ export function parseCliArgs(argv: string[]): CliCommand {
       continue;
     }
     if (arg === '--limit' || arg === '-l') {
-      const next = argv[++i];
-      const parsed = Number.parseInt(next ?? '', 10);
-      if (!Number.isFinite(parsed) || parsed < 1) {
-        throw new Error('Invalid value for --limit. Expected a positive integer.');
-      }
-      limit = parsed;
+      limit = parseLimit(argv[++i]);
       continue;
     }
     if (arg.startsWith('--limit=')) {
-      const parsed = Number.parseInt(arg.slice('--limit='.length), 10);
-      if (!Number.isFinite(parsed) || parsed < 1) {
-        throw new Error('Invalid value for --limit. Expected a positive integer.');
-      }
-      limit = parsed;
+      limit = parseLimit(arg.slice('--limit='.length));
+      continue;
+    }
+    if (arg === '--cursor') {
+      const next = argv[++i];
+      if (!next) throw new Error('Missing value after --cursor.');
+      cursor = next;
+      continue;
+    }
+    if (arg.startsWith('--cursor=')) {
+      cursor = arg.slice('--cursor='.length);
       continue;
     }
     if (arg === '--api-url') {
@@ -157,7 +170,13 @@ export function parseCliArgs(argv: string[]): CliCommand {
   const [first, ...rest] = positionals;
 
   if (first === 'login') {
-    return { kind: 'login', apiKey: rest[0], apiUrl };
+    if (rest.length > 0) {
+      throw new Error(
+        'Do not pass the API key as an argument: it would be saved in your shell history and visible to other processes. '
+        + 'Run `parsely login` and paste it, or pipe it in on stdin.',
+      );
+    }
+    return { kind: 'login', apiUrl };
   }
   if (first === 'logout') {
     return { kind: 'logout' };
@@ -169,6 +188,7 @@ export function parseCliArgs(argv: string[]): CliCommand {
     return {
       kind: 'list',
       limit,
+      ...(cursor ? { cursor } : {}),
       folder,
       favorites,
       pinned,
@@ -206,6 +226,10 @@ export function parseCliArgs(argv: string[]): CliCommand {
       output,
       apiUrl,
     };
+  }
+
+  if (rest.length > 0) {
+    throw new Error('Expected one recipe URL or file. Quote paths that contain spaces.');
   }
 
   return {

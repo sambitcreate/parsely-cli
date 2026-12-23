@@ -9,6 +9,13 @@ import type {
 } from './parsely-client.js';
 import { formatMinutes } from '../utils/helpers.js';
 
+/** Older catalog rows can hold plain strings or omit a list entirely. */
+function textItems(items: ReadonlyArray<{ text: string } | string> | null | undefined): string[] {
+  return (items ?? [])
+    .map((item) => (typeof item === 'string' ? item : item.text))
+    .filter((text) => typeof text === 'string' && text.trim() !== '');
+}
+
 export function fromEphemeralRecipe(
   payload: EphemeralRecipePayload,
   meta: {
@@ -26,8 +33,8 @@ export function fromEphemeralRecipe(
     cookTime: payload.cookTime ?? 0,
     totalTime: payload.totalTime ?? 0,
     servings: payload.servings ?? 0,
-    recipeIngredient: payload.ingredients.map((item) => item.text),
-    recipeInstructions: payload.instructions.map((step) => step.text),
+    recipeIngredient: textItems(payload.ingredients),
+    recipeInstructions: textItems(payload.instructions),
     originalUrl: payload.originalUrl ?? undefined,
     imageUrl: payload.imageUrl ?? undefined,
     nutrition: (payload.nutrition ?? null) as NutritionInfo | null,
@@ -58,13 +65,23 @@ export function fromMcpRecipeDetail(detail: CookbookRecipeDetail): Recipe {
     prepTime: detail.prepTimeMinutes ?? 0,
     cookTime: detail.cookTimeMinutes ?? 0,
     totalTime: detail.totalTimeMinutes ?? 0,
-    servings: detail.selectedServings ?? detail.servings ?? 0,
+    // Ingredient amounts are for `servings`; `selectedServings` only scales them in the app.
+    servings: detail.servings ?? 0,
     recipeIngredient: detail.ingredients.map((item) => item.text),
     recipeInstructions: detail.instructions.map((step) => step.text),
     originalUrl: detail.sourceUrl ?? undefined,
     imageUrl: detail.imageUrl ?? undefined,
     nutrition: (detail.nutrition ?? null) as NutritionInfo | null,
     tags: detail.tags,
+    yieldText: detail.yieldText ?? undefined,
+    yieldQuantity: detail.yieldQuantity ?? undefined,
+    yieldUnit: detail.yieldUnit ?? undefined,
+    ingredientSections: detail.ingredientSections,
+    instructionSections: detail.instructionSections,
+    video: detail.video ?? undefined,
+    notes: detail.notes ?? undefined,
+    personalNotes: detail.personalNotes ?? undefined,
+    truncated: detail.truncated,
     createdAt: new Date(detail.createdAt).toISOString(),
     saved: true,
     folderId: detail.folderId ?? undefined,
@@ -130,6 +147,9 @@ export function formatRecipeJson(recipe: Recipe): string {
     saved: recipe.saved ?? false,
     isPrivate: recipe.isPrivate ?? false,
     folderId: recipe.folderId ?? null,
+    notes: recipe.notes ?? null,
+    personalNotes: recipe.personalNotes ?? null,
+    truncated: recipe.truncated ?? false,
     source: recipe.source,
   };
 
@@ -187,6 +207,10 @@ export function formatRecipeMarkdown(recipe: Recipe): string {
     lines.push('_No instructions listed._');
   }
 
+  for (const [heading, text] of [['Notes', recipe.notes], ['My notes', recipe.personalNotes]]) {
+    if (text?.trim()) lines.push('', `## ${heading}`, '', text.trim());
+  }
+
   if (recipe.nutrition) {
     const nutritionLines: string[] = [];
     if (recipe.nutrition.calories) nutritionLines.push(`- Calories: ${recipe.nutrition.calories}`);
@@ -211,7 +235,7 @@ export function formatRecipeListMarkdown(recipes: CookbookRecipeSummary[]): stri
     const time = recipe.totalTimeMinutes ? ` (${formatMinutes(recipe.totalTimeMinutes)})` : '';
     const flags = [recipe.isPinned ? 'pinned' : '', recipe.isFavorite ? 'favorite' : ''].filter(Boolean);
     const suffix = flags.length > 0 ? ` [${flags.join(', ')}]` : '';
-    return `- **${recipe.title}**${time}${suffix} — \`${recipe.recipeId}\``;
+    return `- **${recipe.title.replace(/\s+/g, ' ')}**${time}${suffix} — \`${recipe.recipeId}\``;
   }).join('\n')}\n`;
 }
 
@@ -225,9 +249,24 @@ export function slugifyRecipeTitle(title?: string): string {
 }
 
 export function exportRecipeMarkdown(recipe: Recipe, outputPath?: string): string {
-  const target = resolve(outputPath ?? `${slugifyRecipeTitle(recipe.name)}.md`);
-  writeFileSync(target, formatRecipeMarkdown(recipe), 'utf8');
-  return target;
+  const content = formatRecipeMarkdown(recipe);
+  if (outputPath) {
+    const target = resolve(outputPath);
+    writeFileSync(target, content, 'utf8');
+    return target;
+  }
+
+  // The file name comes from the page title, so never replace an existing file.
+  const slug = slugifyRecipeTitle(recipe.name);
+  for (let attempt = 1; ; attempt += 1) {
+    const target = resolve(attempt === 1 ? `${slug}.md` : `${slug}-${attempt}.md`);
+    try {
+      writeFileSync(target, content, { encoding: 'utf8', flag: 'wx' });
+      return target;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || attempt >= 100) throw error;
+    }
+  }
 }
 
 export function copyToClipboard(

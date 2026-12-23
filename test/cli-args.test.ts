@@ -3,9 +3,8 @@ import assert from 'node:assert/strict';
 import { parseCliArgs, shouldBypassInteractiveTui } from '../src/utils/cli-args.js';
 
 test('parseCliArgs parses auth and cookbook subcommands', () => {
-  assert.deepEqual(parseCliArgs(['login', 'parsely_mcp_v1_abc', '--api-url', 'http://localhost:3000']), {
+  assert.deepEqual(parseCliArgs(['login', '--api-url', 'http://localhost:3000']), {
     kind: 'login',
-    apiKey: 'parsely_mcp_v1_abc',
     apiUrl: 'http://localhost:3000',
   });
 
@@ -79,4 +78,25 @@ test('shouldBypassInteractiveTui bypasses TUI for non-interactive flags and pipe
   const ttyGet = parseCliArgs(['get', 'rec_1']);
   assert.equal(shouldBypassInteractiveTui(ttyGet, { stdoutIsTTY: true, stdinIsTTY: true }), false);
   assert.equal(shouldBypassInteractiveTui(ttyGet, { stdoutIsTTY: false, stdinIsTTY: true }), true);
+});
+
+test('parseCliArgs refuses an API key on the command line without echoing it', () => {
+  const key = `parsely_mcp_v1_${'a'.repeat(16)}_${'b'.repeat(43)}`;
+  assert.throws(
+    () => parseCliArgs(['login', key]),
+    (error: unknown) => error instanceof Error && /shell history/.test(error.message) && !error.message.includes(key),
+  );
+});
+
+test('parseCliArgs keeps --limit within the server page size and passes --cursor', () => {
+  for (const bad of ['0', '21', '5abc', '-1']) {
+    assert.throws(() => parseCliArgs(['list', '--limit', bad]), /1 to 20/);
+  }
+  const command = parseCliArgs(['list', '--limit=20', '--cursor', 'abc']);
+  assert.equal(command.kind === 'list' && command.limit, 20);
+  assert.equal(command.kind === 'list' && command.cursor, 'abc');
+});
+
+test('parseCliArgs rejects extra positional arguments', () => {
+  assert.throws(() => parseCliArgs(['my', 'recipe.pdf']), /Quote paths/);
 });
