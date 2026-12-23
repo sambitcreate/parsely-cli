@@ -19,6 +19,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 - `login`, `logout`, and `status` for a Parsely API key, stored in the macOS keychain or a private file.
 - `list`, `search`, and `get` for your Parsely cookbook.
+- `create`, `edit`, `move`, `remove`, and `folders` (list, create, rename, delete) to manage it. `remove` and `folders delete` ask first, or need `--yes` when stdin is not a terminal.
+- `revision` in `get --json`, which `edit` uses to avoid overwriting newer changes.
+- Distinct exit codes for invalid usage (2), login and access (3), not found (4), and conflicts (5).
 - Parsing of photos, PDFs, text, Markdown, HTML, and stdin with a Parsely account.
 - `--json`, `--markdown`, `--output`, `--save`, and `--folder`.
 - Save, copy, and export shortcuts in the recipe view.
@@ -27,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 - The OpenAI fallback uses `gpt-6-luna`. The previous model stops working on 14 January 2027, so versions before 3.0.0 lose AI fallback on that date.
+- The OpenAI fallback asks for structured output, and retries once without it for models that do not support it.
 
 ### Security
 - Page requests and redirects to private or local addresses are blocked.
