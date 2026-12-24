@@ -512,12 +512,12 @@ export class ParselyClient {
 
   async createRecipe(input: CreateRecipeInput): Promise<{ recipe: CookbookRecipeDetail }> {
     try {
-      const result = await this.callWriteTool<{ recipe: CookbookRecipeDetail }>(
+      const result = await this.callWriteTool<{ recipe: CookbookRecipeDetail } | null>(
         'parsely_create_recipe',
         { ...input },
         INVALID_RECIPE_INPUT,
       );
-      if (!result.recipe?.recipeId) {
+      if (!result?.recipe?.recipeId) {
         throw new ParselyApiError('Parsely sent an answer that could not be read.', 502);
       }
       return result;

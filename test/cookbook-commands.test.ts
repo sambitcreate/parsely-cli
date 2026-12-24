@@ -358,6 +358,8 @@ test('create warns about duplicates when the recipe may have been saved without 
     '{}',
     answer({ content: [{ type: 'text', text: 'Saved!' }] }),
     answer({ structuredContent: { ok: true, data: {} } }),
+    answer({ structuredContent: { ok: true, data: null } }),
+    answer({ content: [{ type: 'text', text: 'null' }] }),
     answer({ structuredContent: { ok: false, error: { code: 'service_unavailable', message: 'Unavailable.' } } }),
   ]) {
     await assert.rejects(create(async () => new Response(body, { status: 200 })), warning, body);
