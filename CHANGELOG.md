@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Node.js 22.12 or later is required.
 - `.env.local` in the working directory is no longer read. Set `OPENAI_API_KEY` in the environment or in `~/.config/parsely/.env`.
 - Piped output is now Markdown instead of the terminal UI.
-- Unknown options and extra arguments are errors.
+- Unknown options, options a command does not use, and extra arguments are errors.
 - Chromium runs with its sandbox on. In a container that cannot support it, set `PARSELY_DISABLE_BROWSER_SANDBOX=1`.
 
 ### Added
