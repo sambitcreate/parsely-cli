@@ -26,7 +26,8 @@ export function fromEphemeralRecipe(
   } = {},
 ): Recipe {
   return {
-    id: payload.id,
+    // Once saved, the cookbook ID is the one `get`, `edit`, and `move` accept.
+    id: (meta.saved && meta.recipeId) || payload.id,
     name: payload.title,
     description: payload.description ?? undefined,
     prepTime: payload.prepTime ?? 0,

@@ -297,11 +297,12 @@ test('end-to-end CLI flow: login, status, list, search, get, URL save, local mul
       const cmd = parseCliArgs(['https://example.com/roast-chicken', '--save', '--folder', 'Weeknight', '--json']);
       assert.equal(cmd.kind, 'parse');
       await runCliCommand(cmd, { stdout: out.stream, stderr: err.stream, credentialOptions: credOpts, env: {} });
-      const parsed = JSON.parse(out.read()) as { title: string; rating: number; recipeId: string };
+      const parsed = JSON.parse(out.read()) as { id: string; title: string; rating: number; recipeId: string };
       assert.equal(parsed.title, 'Crisp Herb Roast Chicken');
       assert.equal(parsed.rating, 4.8);
       assert.equal(parsed.recipeId, 'rec_url_1');
       assert.match(err.read(), /Saved to your Parsely cookbook/);
+      assert.equal(parsed.id, 'rec_url_1', 'scripts pass .id to `get` and `edit`');
       assert.equal(out.read().includes(ENTER_ALT_SCREEN), false);
     }
 
@@ -517,11 +518,13 @@ test('--save exits non-zero when the server parsed but did not save', async () =
       stdout: out.stream,
       stderr: err.stream,
       fetchImpl: async () => Response.json({
-        success: true, autoSaved: false, warning: 'Too many saves', recipe: SAMPLE_EPHEMERAL,
+        success: true, autoSaved: false, recipeId: 'rec_public', warning: 'Too many saves', recipe: SAMPLE_EPHEMERAL,
       }),
     });
     assert.equal(result.exitCode, 1);
-    assert.equal(JSON.parse(out.read()).saved, false);
+    const printed = JSON.parse(out.read());
+    assert.equal(printed.saved, false);
+    assert.equal(printed.id, 'ephem_123', 'the ID of a recipe that is not in the cookbook must not replace this one');
     assert.match(err.read(), /Too many saves[\s\S]*not saved/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
