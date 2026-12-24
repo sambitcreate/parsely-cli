@@ -30,3 +30,15 @@ export function isThemeToggleShortcut(input: string, key: ShortcutKey): boolean 
 export function isDisplayQuitShortcut(input: string, key: ShortcutKey): boolean {
   return key.escape === true || input.toLowerCase() === 'q';
 }
+
+export function isDisplaySaveShortcut(input: string, key: ShortcutKey): boolean {
+  return key.ctrl !== true && input.toLowerCase() === 's';
+}
+
+export function isDisplayCopyShortcut(input: string, key: ShortcutKey): boolean {
+  return key.ctrl !== true && input.toLowerCase() === 'c';
+}
+
+export function isDisplayExportShortcut(input: string, key: ShortcutKey): boolean {
+  return key.ctrl !== true && input.toLowerCase() === 'e';
+}
