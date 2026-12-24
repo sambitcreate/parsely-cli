@@ -810,6 +810,9 @@ test('cloud parse errors say what to do instead of printing server codes, and se
     const olderServer = await parse('-', 404, { error: 'not_found' });
     assert.match(olderServer.message, /cannot read files or pasted text yet/);
     assert.equal(olderServer.code, 1);
+    const wrongServer = await parse('https://example.com/soup', 404, null);
+    assert.match(wrongServer.message, /cannot read recipe links/);
+    assert.equal(wrongServer.code, 1);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

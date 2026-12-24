@@ -169,6 +169,6 @@ The current suite covers runtime and helper behavior rather than deep Ink snapsh
 - `test/theme.test.ts` covers theme detection and `Ctrl+T` toggle helpers
 - `test/terminal.test.ts` covers render-height buffering, synchronized-output detection, palette detection, and env-matrix compatibility cases for common macOS and Linux terminals
 - `test/cli-runtime.test.ts` covers alt-screen lifecycle, palette reset, and synchronized stdout injection
-- `test/cli-pty.test.ts` covers PTY smoke behavior for alt-screen entry/exit under `script(1)`
+- `test/cli-pty.test.ts` covers alt-screen entry/exit, Ctrl+C, and stdin without a keyboard under a real PTY from Python's `pty` module (skipped without `python3`)
 - `test/shortcuts.test.ts` covers phase-relevant shortcut helpers
 - `test/text-layout.test.ts` covers title wrapping and hanging indentation for steps

@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- A server without link parsing is no longer reported as missing the CLI connection.
+
 ## [3.0.0] - 2026-12-24
 
 ### Breaking

@@ -566,7 +566,12 @@ export class ParselyClient {
 
     const body = (sanitizeJsonStrings(await response.json().catch(() => null))) as Record<string, unknown> | null;
     if (!response.ok || !body || body.success !== true) {
-      throw parseError(body, response.status, 'Parsely cloud parse failed', ERROR_CODE_MESSAGES['not_found']!);
+      throw parseError(
+        body,
+        response.status,
+        'Parsely cloud parse failed',
+        'This Parsely server cannot read recipe links. Check the API URL.',
+      );
     }
 
     const recipe = extractRecipePayloadFromParseBody(body, url);
