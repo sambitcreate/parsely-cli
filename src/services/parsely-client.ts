@@ -260,7 +260,7 @@ export class ParselyClient {
     if (!response.ok) {
       const errorMessage = typeof body?.error === 'string'
         ? ERROR_CODE_MESSAGES[body.error] ?? body.error
-        : body?.error?.message ?? `Parsely MCP request failed (HTTP ${response.status})`;
+        : body?.error?.message ?? `Parsely MCP request failed (HTTP ${response.status}).`;
       throw new ParselyApiError(errorMessage, response.status, typeof body?.error === 'string' ? body.error : undefined);
     }
 
@@ -505,7 +505,7 @@ export class ParselyClient {
     try {
       return await this.callWriteTool('parsely_create_recipe', { ...input }, INVALID_RECIPE_INPUT);
     } catch (error) {
-      if (error instanceof ParselyApiError && error.code === 'network') {
+      if (error instanceof ParselyApiError && (error.code === 'network' || error.status >= 500)) {
         // Creating twice makes two recipes, and the first request may have landed.
         throw new ParselyApiError(
           `${error.message} Check \`parsely list\` before you retry, in case the recipe was already created.`,

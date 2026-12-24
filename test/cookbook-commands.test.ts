@@ -295,15 +295,23 @@ test('bad input is explained: misuse exits 2 before any request, server limits e
   assert.match(badId.err, /did not accept this recipe ID/);
 });
 
-test('create warns about duplicates when the server never answered', async () => {
+test('create warns about duplicates when the recipe may have been saved without an answer', async () => {
   const env = { PARSELY_API_KEY: API_KEY };
+  const create = (fetchImpl: typeof fetch) => runCliCommand(
+    parseCommand(['create', '--title', 'T', '--ingredient', 'i', '--step', 's']),
+    { env, credentialOptions: { keychainBackend: null, env }, fetchImpl },
+  );
+  const warning = /Check `parsely list` before you retry/;
+
+  await assert.rejects(create(async () => { throw new TypeError('socket hang up'); }), warning);
   await assert.rejects(
-    runCliCommand(parseCommand(['create', '--title', 'T', '--ingredient', 'i', '--step', 's']), {
-      env,
-      credentialOptions: { keychainBackend: null, env },
-      fetchImpl: async () => { throw new TypeError('socket hang up'); },
-    }),
-    /Check `parsely list` before you retry/,
+    create(async () => new Response('<h1>Gateway Timeout</h1>', { status: 504 })),
+    /HTTP 504\)\. Check `parsely list` before you retry/,
+  );
+  // A refused request created nothing, so there is nothing to check.
+  await assert.rejects(
+    create(async () => Response.json({ error: 'rate_limited' }, { status: 429 })),
+    (error: Error) => /Too many requests/.test(error.message) && !warning.test(error.message),
   );
 });
 
