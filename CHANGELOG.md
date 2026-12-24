@@ -7,17 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [3.0.0] - Unreleased
+## [3.0.0] - 2026-12-24
 
 ### Breaking
 - Node.js 22.12 or later is required.
 - `.env.local` in the working directory is no longer read. Set `OPENAI_API_KEY` in the environment or in `~/.config/parsely/.env`.
-- Piped output is now Markdown instead of the terminal UI.
-- Unknown options, options a command does not use, and extra arguments are errors.
+- Output is Markdown instead of the terminal UI when stdin or stdout is not a terminal.
+- Unknown options, options a command does not use, extra arguments, and empty values are errors.
 - Chromium runs with its sandbox on. In a container that cannot support it, set `PARSELY_DISABLE_BROWSER_SANDBOX=1`.
 
 ### Added
-- `login`, `logout`, and `status` for a Parsely API key, stored in the macOS keychain or a private file.
+- `login`, `logout`, and `status` for a Parsely API key, stored in the system keychain or a private file.
 - `list`, `search`, and `get` for your Parsely cookbook.
 - `create`, `edit`, `move`, `remove`, and `folders` (list, create, rename, delete) to manage it. `remove` and `folders delete` ask first, or need `--yes` when stdin is not a terminal.
 - `revision` in `get --json`, which `edit` uses to avoid overwriting newer changes.
