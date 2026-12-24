@@ -134,26 +134,12 @@ const STARTUP_BROWSER_ENV_PATHS = [
 /*  JSON-LD helpers                                                    */
 /* ------------------------------------------------------------------ */
 
-/**
- * Walk through JSON-LD script blocks and return the first Recipe object found.
- * Handles direct Recipe type, @graph arrays, and nested lists.
- */
-export function findRecipeJson(scripts: string[]): Record<string, unknown> | null {
-  const isRecord = (value: unknown): value is Record<string, unknown> =>
-    Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+type JsonLdNode = Record<string, unknown>;
 
-  const isRecipeType = (value: unknown): boolean => {
-    const types = Array.isArray(value) ? value : [value];
-
-    return types.some((type) => {
-      if (typeof type !== 'string') {
-        return false;
-      }
-
-      const normalized = type.trim().toLowerCase();
-      return normalized === 'recipe' || normalized.endsWith('/recipe') || normalized.endsWith('#recipe');
-    });
-  };
+/** Collect every Recipe, in page order, and the nodes others refer to by `@id`. */
+function collectJsonLd(scripts: string[]): { recipes: JsonLdNode[]; nodesById: Map<string, JsonLdNode> } {
+  const recipes: JsonLdNode[] = [];
+  const nodesById = new Map<string, JsonLdNode>();
 
   for (const raw of scripts) {
     let data: unknown;
@@ -170,7 +156,7 @@ export function findRecipeJson(scripts: string[]): Record<string, unknown> | nul
     for (let i = 0; i < candidates.length; i++) {
       const obj = candidates[i];
       if (Array.isArray(obj)) {
-        candidates.push(...obj);
+        for (const item of obj) candidates.push(item);
         continue;
       }
 
@@ -181,7 +167,13 @@ export function findRecipeJson(scripts: string[]): Record<string, unknown> | nul
       seen.add(obj);
 
       if (isRecipeType(obj['@type'])) {
-        return obj;
+        recipes.push(obj);
+      }
+
+      // A node with nothing but an `@id` is a reference, not the node itself.
+      const id = obj['@id'];
+      if (typeof id === 'string' && Object.keys(obj).length > 1 && !nodesById.has(id)) {
+        nodesById.set(id, obj);
       }
 
       if (obj['@graph']) {
@@ -192,7 +184,64 @@ export function findRecipeJson(scripts: string[]): Record<string, unknown> | nul
     }
   }
 
-  return null;
+  return { recipes, nodesById };
+}
+
+function toList(value: unknown): unknown[] {
+  return (Array.isArray(value) ? value : [value]).filter(Boolean);
+}
+
+function textWords(text: string): string[] {
+  return text.normalize('NFKD').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+}
+
+/**
+ * Pick the recipe the page is about. Related recipes and sub-recipes can be
+ * longer, so a name in the page titles counts for more than the number of rows,
+ * and complete recipes are compared by rows only when they share a name.
+ */
+function pickRecipe(recipes: JsonLdNode[], pageTitles: string[]): JsonLdNode | null {
+  const titles = pageTitles.map((title) => ` ${textWords(title.slice(0, 1_000)).join(' ')} `);
+  let best: { recipe: JsonLdNode; name: string; rank: number; rows: number } | null = null;
+
+  for (const recipe of recipes) {
+    const ingredients = toList(recipe.recipeIngredient ?? recipe.ingredients).length;
+    const steps = toList(recipe.recipeInstructions)
+      .flatMap((step) => (isRecord(step) && step.itemListElement ? toList(step.itemListElement) : [step]))
+      .length;
+    const rows = ingredients + steps;
+    const complete = ingredients > 0 && steps > 0;
+    const name = textWords(normalizeText(recipe.name) ?? '').join(' ');
+    const named = name !== '' && titles.some((title) => title.includes(` ${name} `));
+    const rank = (rows > 0 ? 4 : 0) + (named ? 2 : 0) + (complete ? 1 : 0);
+
+    if (
+      !best
+      || rank > best.rank
+      || (rank === best.rank && rows > best.rows && (!complete || name === best.name))
+    ) {
+      best = { recipe, name, rank, rows };
+    }
+  }
+
+  return best?.recipe ?? null;
+}
+
+/**
+ * Find the Recipe object in the JSON-LD script blocks. With several, prefer one
+ * named in `pageTitles`, then one with both ingredients and steps, then the first.
+ * Handles direct Recipe type, @graph arrays, and nested lists.
+ */
+export function findRecipeJson(scripts: string[], pageTitles: string[] = []): Record<string, unknown> | null {
+  return pickRecipe(collectJsonLd(scripts).recipes, pageTitles);
+}
+
+function findPageTitles($: cheerio.CheerioAPI): string[] {
+  return [
+    $('title').first().text(),
+    $('meta[property="og:title"]').first().attr('content') ?? '',
+    $('h1').first().text(),
+  ];
 }
 
 export function containsBrowserChallenge(html: string): boolean {
@@ -419,7 +468,7 @@ export function extractRecipeFromHtml(html: string): Recipe | null {
     if (text) scripts.push(text);
   });
 
-  const recipe = findRecipeJson(scripts);
+  const recipe = findRecipeJson(scripts, findPageTitles($));
   return recipe ? normalizeBrowserRecipe(recipe) : null;
 }
 
@@ -464,7 +513,7 @@ function parseJsonLd(raw: string): unknown {
 
 function schemaTypeNames(value: unknown): string[] {
   if (typeof value === 'string') {
-    const normalized = value.trim().split('/').pop()?.toLowerCase();
+    const normalized = value.trim().split(/[/#]/).pop()?.toLowerCase();
     return normalized ? [normalized] : [];
   }
 

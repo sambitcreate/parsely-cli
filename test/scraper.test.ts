@@ -103,6 +103,62 @@ test('findRecipeJson tolerates non-object JSON-LD and nested recipe nodes', () =
   assert.equal(recipe?.name, 'Nested Noodles');
 });
 
+test('findRecipeJson picks a complete recipe, and the first of several', () => {
+  const teaser = { '@type': 'Recipe', name: 'Teaser', url: 'https://example.com/pie', image: 'https://example.com/pie.jpg' };
+  const listOnly = { '@type': 'Recipe', name: 'List only', recipeIngredient: ['a', 'b', 'c', 'd', 'e'] };
+  const full = {
+    '@type': 'Recipe',
+    name: 'Full',
+    recipeIngredient: ['1 onion', '2 eggs'],
+    recipeInstructions: [{ '@type': 'HowToSection', itemListElement: [{ text: 'Chop.' }, { text: 'Fry.' }] }],
+  };
+  const short = { ...full, recipeInstructions: 'Chop and fry.' };
+  const pick = (...blocks: object[]) => findRecipeJson(blocks.map((block) => JSON.stringify(block)));
+
+  assert.equal(pick({ '@graph': [teaser, listOnly, full] })?.name, 'Full');
+  assert.equal(pick(full, { ...full, name: 'Same size' })?.name, 'Full');
+  assert.equal(pick(short, { ...full, name: 'Longer' })?.name, 'Full');
+  assert.deepEqual(pick(short, full), full);
+  assert.equal(pick(teaser, { ...teaser, name: 'Other teaser' })?.name, 'Teaser');
+});
+
+test('extractRecipeFromHtml picks the recipe named in the page titles over longer related ones', () => {
+  const block = (name: string, rows: number, steps = rows) => ({
+    '@type': 'Recipe',
+    name,
+    recipeIngredient: Array.from({ length: rows }, (_, index) => `${index + 1} eggs`),
+    recipeInstructions: Array.from({ length: steps }, (_, index) => ({ '@type': 'HowToStep', text: `Step ${index + 1}` })),
+  });
+  const pick = (head: string, ...graph: object[]) => extractRecipeFromHtml(
+    `<head>${head}<script type="application/ld+json">${JSON.stringify({ '@graph': graph })}</script></head>`,
+  );
+  const title = '<title>Easy White Cheese &amp; Garlic Pizzas Recipe | Yum</title>';
+  const main = block('Easy White Cheese &amp; Garlic Pizzas', 8);
+  const related = {
+    '@type': 'ItemList',
+    itemListElement: [block('Egg and Bacon Naan Pizzas', 15), block('Roasted Garlic', 11)]
+      .map((item, index) => ({ '@type': 'ListItem', position: index + 1, item })),
+  };
+  const name = 'Easy White Cheese & Garlic Pizzas';
+
+  assert.equal(pick(title, main, related)?.name, name);
+  assert.equal(pick('', main, related)?.name, name);
+  assert.equal(pick(title, related, main)?.name, name);
+  assert.equal(pick(title, block(main.name, 8, 0), related)?.name, name);
+  assert.equal(pick(title, block(main.name, 0), main, related)?.recipeIngredient?.length, 8);
+  assert.equal(pick(title, block(main.name, 0), related)?.name, 'Egg and Bacon Naan Pizzas');
+});
+
+test('findRecipeJson stays fast with many recipe blocks', () => {
+  const recipes = [
+    { '@type': 'Recipe', name: 'Soup', recipeIngredient: Array.from({ length: 20_000 }, () => 'salt'), recipeInstructions: 'Cook.' },
+    ...Array.from({ length: 20_000 }, () => ({ '@type': 'Recipe' })),
+  ];
+  const started = performance.now();
+  assert.equal(findRecipeJson([JSON.stringify(recipes)])?.name, 'Soup');
+  assert.ok(performance.now() - started < 3_000);
+});
+
 test('extractRecipeFromHtml returns a browser recipe when JSON-LD exists', () => {
   const recipe = extractRecipeFromHtml(`
     <html>
