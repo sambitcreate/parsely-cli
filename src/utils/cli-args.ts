@@ -102,6 +102,22 @@ function setRecipeField(fields: Record<string, unknown>, flag: string, value: st
   }
 }
 
+/** Options each command uses, besides --json, --api-url, and the recipe fields. */
+const COMMAND_OPTIONS: Record<string, string[]> = {
+  login: [],
+  logout: [],
+  status: [],
+  list: ['--limit', '--cursor', '--folder', '--favorites', '--pinned', '--markdown', '--output'],
+  search: ['--limit', '--markdown', '--output'],
+  get: ['--markdown', '--output'],
+  create: ['--input', '--folder'],
+  edit: ['--input'],
+  move: ['--folder', '--no-folder'],
+  remove: ['--yes'],
+  folders: ['--yes'],
+};
+const PARSE_OPTIONS = ['--save', '--folder', '--markdown', '--output'];
+
 const FOLDERS_USAGE = 'Usage: parsely folders [create <name> | rename <folder> <new name> | delete <folder>]. '
   + 'Quote names that contain spaces.';
 
@@ -197,6 +213,10 @@ function parseArgs(argv: string[]): CliCommand {
     if (arg === '--') {
       positionals.push(...argv.slice(i + 1));
       break;
+    }
+    // `--folder="$UNSET"` must not quietly mean "no folder". Recipe fields may be empty.
+    if (/^--(output|folder|cursor|api-url|input)=$/.test(arg)) {
+      throw new Error(`Missing value after ${arg.slice(0, -1)}.`);
     }
     if (arg === '--help' || arg === '-h') {
       help = true;
@@ -318,16 +338,29 @@ function parseArgs(argv: string[]): CliCommand {
   if (!takesFields && (input !== undefined || Object.keys(fields).length > 0)) {
     throw new Error('Recipe fields and --input only apply to `parsely edit` and `parsely create`.');
   }
-  const cookbookCommand = parseCookbookCommand(first, rest, { fields, input, folder, noFolder, yes, json, apiUrl });
-  if (cookbookCommand) {
-    if (output !== undefined || markdown) {
-      throw new Error(`--output and --markdown do not apply to \`parsely ${first}\`. Use --json.`);
+  const isCommand = first !== undefined && Object.hasOwn(COMMAND_OPTIONS, first);
+  const allowed = isCommand ? COMMAND_OPTIONS[first]! : PARSE_OPTIONS;
+  const given = {
+    '--save': save,
+    '--favorites': favorites,
+    '--pinned': pinned,
+    '--markdown': markdown,
+    '--output': output !== undefined,
+    '--folder': folder !== undefined,
+    '--no-folder': noFolder,
+    '--limit': limit !== undefined,
+    '--cursor': cursor !== undefined,
+    '--input': input !== undefined,
+    '--yes': yes,
+  };
+  for (const [option, isGiven] of Object.entries(given)) {
+    if (isGiven && !allowed.includes(option)) {
+      throw new Error(`${option} does not apply to \`parsely ${isCommand ? first : '<url|file>'}\`.`);
     }
-    if (folder !== undefined && first !== 'create' && first !== 'move') {
-      throw new Error(`--folder does not apply to \`parsely ${first}\`.`);
-    }
-    return cookbookCommand;
   }
+
+  const cookbookCommand = parseCookbookCommand(first, rest, { fields, input, folder, noFolder, yes, json, apiUrl });
+  if (cookbookCommand) return cookbookCommand;
 
   if (first === 'login') {
     if (rest.length > 0) {
@@ -337,6 +370,9 @@ function parseArgs(argv: string[]): CliCommand {
       );
     }
     return { kind: 'login', apiUrl };
+  }
+  if ((first === 'logout' || first === 'status' || first === 'list') && rest.length > 0) {
+    throw new Error(`\`parsely ${first}\` takes options only, not other arguments.`);
   }
   if (first === 'logout') {
     return { kind: 'logout' };
@@ -377,6 +413,9 @@ function parseArgs(argv: string[]): CliCommand {
     const recipeId = rest[0]?.trim();
     if (!recipeId) {
       throw new Error('Missing recipe ID. Usage: parsely get <recipeId>');
+    }
+    if (rest.length > 1) {
+      throw new Error('Expected one recipe ID. Usage: parsely get <recipeId>');
     }
     return {
       kind: 'get',

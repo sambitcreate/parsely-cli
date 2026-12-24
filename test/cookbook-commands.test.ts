@@ -257,6 +257,7 @@ test('bad input is explained: misuse exits 2 before any request, server limits e
   const { recipeId } = server.addRecipe({ title: 'Soup' });
   fs.writeFileSync(path.join(configDir, 'recipe.json'), JSON.stringify({ title: 'T', ingredients: 'flour', steps: [] }));
 
+  const complete = ['create', '--title', 'T', '--ingredient', 'i', '--step', 's'];
   for (const [args, message] of [
     [['create', '--title', 'T', '--ingredient', 'i'], /instructions is required/],
     [['create', '--input', 'recipe.json'], /ingredients .*expected array.*"steps"/],
@@ -269,6 +270,17 @@ test('bad input is explained: misuse exits 2 before any request, server limits e
     [['folders', 'create', 'Week', 'night'], /Quote names/],
     [['folders', 'remove', 'Dinner'], /Usage/],
     [['remove', recipeId, '--folder', 'Dinner'], /--folder does not apply/],
+    [[...complete, '--folder='], /Missing value after --folder/],
+    [['list', '--cursor='], /Missing value after --cursor/],
+    [[...complete, '--no-folder'], /--no-folder does not apply/],
+    [[...complete, '--yes'], /--yes does not apply/],
+    [[...complete, '--limit', '3'], /--limit does not apply/],
+    [[...complete, '--save'], /--save does not apply/],
+    [[...complete, '--favorites'], /--favorites does not apply/],
+    [['get', recipeId, 'extra'], /one recipe ID/],
+    [['list', 'Dinner'], /takes options only/],
+    [['status', 'extra'], /takes options only/],
+    [['logout', 'extra'], /takes options only/],
   ] as Array<[string[], RegExp]>) {
     const result = await cli(args);
     assert.equal(result.code, 2, `${args.join(' ')}: ${result.err}`);
