@@ -268,6 +268,7 @@ test('bad input is explained: misuse exits 2 before any request, server limits e
     [['list', '--title', 'T'], /only apply to/],
     [['folders', 'create', 'Week', 'night'], /Quote names/],
     [['folders', 'remove', 'Dinner'], /Usage/],
+    [['remove', recipeId, '--folder', 'Dinner'], /--folder does not apply/],
   ] as Array<[string[], RegExp]>) {
     const result = await cli(args);
     assert.equal(result.code, 2, `${args.join(' ')}: ${result.err}`);
