@@ -6,6 +6,7 @@ import {
 } from './credentials.js';
 import {
   ParselyClient,
+  type CloudParseResult,
   type MultimodalParsePayload,
 } from './parsely-client.js';
 import { fromEphemeralRecipe } from './recipe-format.js';
@@ -50,7 +51,7 @@ export interface ParsePipelineResult {
 /** Parsely could not serve the request at all, as opposed to rejecting it. */
 function isCloudUnavailable(error: unknown): boolean {
   return error instanceof ParselyApiError
-    && (error.code === 'network' || error.status === 404 || error.status >= 500);
+    && (error.code === 'network' || error.code === 'service_unavailable' || error.status === 404 || error.status >= 500);
 }
 
 export async function resolveAndParseRecipe(
@@ -216,6 +217,7 @@ export async function resolveAndParseRecipe(
     recipeId: result.recipeId,
     folderId: result.folderId,
     isPrivate: true,
+    warning: result.warning,
   };
 }
 
@@ -250,27 +252,18 @@ export async function saveDisplayedRecipe(
     folderId = await client.resolveFolderId(options.folder, options.signal);
   }
 
+  const saveOptions = { save: true, folderId, signal: options.signal };
+  let result: CloudParseResult;
   if (context.classified?.type === 'url' || (!context.localPayload && context.sourceUrl && /^https?:\/\//i.test(context.sourceUrl))) {
     const url = context.classified?.type === 'url' ? context.classified.url : context.sourceUrl!;
-    const result = await client.parseUrl(url, {
-      save: true,
-      folderId,
-      signal: options.signal,
-    });
-    if (!result.saved) {
-      throw new Error(result.warning ?? 'Parsely did not save this recipe.');
-    }
-    return { recipeId: result.recipeId, isPrivate: false };
+    result = await client.parseUrl(url, saveOptions);
+  } else if (context.localPayload) {
+    result = await client.parseMultimodal(context.localPayload, saveOptions);
+  } else {
+    throw new Error('Cannot save this recipe: missing original source URL or local payload.');
   }
-
-  if (context.localPayload) {
-    const result = await client.parseMultimodal(context.localPayload, {
-      save: true,
-      folderId,
-      signal: options.signal,
-    });
-    return { recipeId: result.recipeId, isPrivate: true };
+  if (!result.saved) {
+    throw new Error(result.warning ?? 'Parsely did not save this recipe.');
   }
-
-  throw new Error('Cannot save this recipe: missing original source URL or local payload.');
+  return { recipeId: result.recipeId, isPrivate: result.isPrivate };
 }

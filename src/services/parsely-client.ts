@@ -2,7 +2,7 @@ import { createRequire } from 'node:module';
 import { DEFAULT_PARSELY_API_URL, isValidParselyApiKey } from './credentials.js';
 import type { CreateRecipeInput, EditRecipeInput } from '../cookbook-commands.js';
 import { CliError, EXIT_CODES, ParselyApiError } from '../utils/errors.js';
-import { sanitizeJsonStrings, sanitizeTerminalText } from '../utils/helpers.js';
+import { sanitizeJsonStrings } from '../utils/helpers.js';
 
 const { version: CLI_VERSION } = createRequire(import.meta.url)('../../package.json') as { version: string };
 
@@ -146,6 +146,21 @@ const ERROR_CODE_MESSAGES: Record<string, string> = {
   service_unavailable: 'Parsely is temporarily unavailable. Please try again.',
   not_found: 'This Parsely server does not offer the CLI connection.',
 };
+
+/** Turn a failed parse response into an error that says what to do and keeps the server's code. */
+function parseError(body: Record<string, unknown> | null, status: number, label: string, noEndpoint: string): ParselyApiError {
+  const error = typeof body?.error === 'string' ? body.error : undefined;
+  const code = error && /^[a-z]+(_[a-z]+)*$/.test(error) ? error : undefined;
+  if (error && !code) {
+    // These endpoints word their errors, so this is the only sign of a missing folder.
+    return new ParselyApiError(error, status, error === 'Folder not found.' ? 'invalid_folder' : undefined);
+  }
+
+  let message = code && ERROR_CODE_MESSAGES[code];
+  if (status === 404) message = noEndpoint;
+  else if (code === 'not_found') message = 'Parsely could not find this recipe or folder.';
+  return new ParselyApiError(message ?? `${label} (${code ?? `HTTP ${status}`}).`, status, code);
+}
 
 const INVALID_FOLDER_NAME = 'Parsely did not accept this folder name.';
 const INVALID_RECIPE_INPUT = 'Parsely did not accept this recipe ID or its new values.';
@@ -551,10 +566,7 @@ export class ParselyClient {
 
     const body = (sanitizeJsonStrings(await response.json().catch(() => null))) as Record<string, unknown> | null;
     if (!response.ok || !body || body.success !== true) {
-      const message = typeof body?.error === 'string'
-        ? body.error
-        : `Parsely cloud parse failed (HTTP ${response.status})`;
-      throw new ParselyApiError(message, response.status);
+      throw parseError(body, response.status, 'Parsely cloud parse failed', ERROR_CODE_MESSAGES['not_found']!);
     }
 
     const recipe = extractRecipePayloadFromParseBody(body, url);
@@ -564,7 +576,7 @@ export class ParselyClient {
       recipeId: typeof body.recipeId === 'string' ? body.recipeId : undefined,
       folderId: options.folderId ?? null,
       isPrivate: false,
-      warning: typeof body.warning === 'string' ? sanitizeTerminalText(body.warning) : undefined,
+      warning: typeof body.warning === 'string' ? body.warning : undefined,
     };
   }
 
@@ -583,12 +595,12 @@ export class ParselyClient {
 
     const body = (sanitizeJsonStrings(await response.json().catch(() => null))) as Record<string, unknown> | null;
     if (!response.ok || !body || body.success !== true || !body.recipe || typeof body.recipe !== 'object') {
-      const message = typeof body?.error === 'string'
-        ? body.error
-        : response.status === 404
-          ? 'This Parsely server cannot read files or pasted text yet.'
-          : `Parsely multimodal parse failed (HTTP ${response.status})`;
-      throw new ParselyApiError(message, response.status);
+      throw parseError(
+        body,
+        response.status,
+        'Parsely could not read this input',
+        'This Parsely server cannot read files or pasted text yet.',
+      );
     }
 
     return {
@@ -597,6 +609,7 @@ export class ParselyClient {
       recipeId: typeof body.recipeId === 'string' ? body.recipeId : undefined,
       folderId: typeof body.folderId === 'string' ? body.folderId : null,
       isPrivate: true,
+      warning: typeof body.warning === 'string' ? body.warning : undefined,
     };
   }
 }

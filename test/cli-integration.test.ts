@@ -7,10 +7,11 @@ import path from 'node:path';
 import { PassThrough, Readable } from 'node:stream';
 import React from 'react';
 import { render } from 'ink';
-import { App } from '../src/app.js';
+import { App, type AppProps } from '../src/app.js';
 import { runCliCommand } from '../src/cli-commands.js';
 import { ENTER_ALT_SCREEN } from '../src/cli-runtime.js';
 import { parseCliArgs } from '../src/utils/cli-args.js';
+import { exitCodeForError } from '../src/utils/errors.js';
 import type { Recipe } from '../src/services/scraper.js';
 
 const TEST_API_KEY = `parsely_mcp_v1_${'c'.repeat(16)}_${'d'.repeat(43)}`;
@@ -301,8 +302,8 @@ test('end-to-end CLI flow: login, status, list, search, get, URL save, local mul
       assert.equal(parsed.title, 'Crisp Herb Roast Chicken');
       assert.equal(parsed.rating, 4.8);
       assert.equal(parsed.recipeId, 'rec_url_1');
-      assert.match(err.read(), /Saved to your Parsely cookbook/);
       assert.equal(parsed.id, 'rec_url_1', 'scripts pass .id to `get` and `edit`');
+      assert.match(err.read(), /Saved to your Parsely cookbook/);
       assert.equal(out.read().includes(ENTER_ALT_SCREEN), false);
     }
 
@@ -593,7 +594,8 @@ test('status exits non-zero when logged out, and --output keeps stdout empty', a
   }
 });
 
-test('interactive TUI display handles s (save), c (copy), and e (export) shortcuts with inline feedback', async () => {
+/** Run the UI on a pretend terminal. */
+function startTui(props: AppProps) {
   const stdin = new PassThrough() as PassThrough & {
     isTTY?: boolean;
     setRawMode?: (mode: boolean) => void;
@@ -619,6 +621,38 @@ test('interactive TUI display handles s (save), c (copy), and e (export) shortcu
     output += chunk.toString('utf8');
   });
 
+  const instance = render(React.createElement(App, props), {
+    stdin: stdin as unknown as NodeJS.ReadStream,
+    stdout: stdout as unknown as NodeJS.WriteStream,
+    exitOnCtrlC: false,
+    // Write every frame. In CI, Ink otherwise writes only the last one.
+    debug: true,
+  });
+
+  /** Wait until the screen shows this. */
+  const see = async (text: RegExp, when: string) => {
+    for (let waited = 0; !text.test(output) && waited < 5000; waited += 20) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.match(output, text, when);
+  };
+
+  return {
+    see,
+    /** Press a key and wait until the screen shows its result. */
+    press: async (key: string, notice: RegExp) => {
+      output = '';
+      stdin.write(key);
+      await see(notice, `after pressing ${key}`);
+    },
+    quit: async () => {
+      stdin.write('q');
+      await instance.waitUntilExit();
+    },
+  };
+}
+
+test('interactive TUI display handles s (save), c (copy), and e (export) shortcuts with inline feedback', async () => {
   const sampleRecipe: Recipe = {
     name: 'Shortcut Test Pasta',
     description: 'Simple pasta.',
@@ -636,47 +670,161 @@ test('interactive TUI display handles s (save), c (copy), and e (export) shortcu
   let copyCount = 0;
   let exportCount = 0;
 
-  const instance = render(
-    React.createElement(App, {
-      initialRecipe: sampleRecipe,
-      onSaveRecipe: async () => {
-        saveCount += 1;
-        return { recipeId: 'rec_saved_1', isPrivate: false };
-      },
-      onCopyRecipe: () => {
-        copyCount += 1;
-      },
-      onExportRecipe: () => {
-        exportCount += 1;
-        return '/tmp/shortcut-test-pasta.md';
-      },
-    }),
-    {
-      stdin: stdin as unknown as NodeJS.ReadStream,
-      stdout: stdout as unknown as NodeJS.WriteStream,
-      exitOnCtrlC: false,
-      // Write every frame. In CI, Ink otherwise writes only the last one.
-      debug: true,
+  const tui = startTui({
+    initialRecipe: sampleRecipe,
+    onSaveRecipe: async () => {
+      saveCount += 1;
+      return { recipeId: 'rec_saved_1', isPrivate: false };
     },
-  );
+    onCopyRecipe: () => {
+      copyCount += 1;
+    },
+    onExportRecipe: () => {
+      exportCount += 1;
+      return '/tmp/shortcut-test-pasta.md';
+    },
+  });
 
-  /** Press a key and wait until the screen shows its result. */
-  const press = async (key: string, notice: RegExp) => {
-    output = '';
-    stdin.write(key);
-    for (let waited = 0; !notice.test(output) && waited < 5000; waited += 20) {
-      await new Promise((resolve) => setTimeout(resolve, 20));
+  try {
+    await tui.press('c', /Copied Markdown to clipboard/);
+    await tui.press('e', /Exported Markdown to \/tmp\/shortcut-test-pasta\.md/);
+    await tui.press('s', /Saved to your Parsely cookbook/);
+    assert.deepEqual({ copyCount, exportCount, saveCount }, { copyCount: 1, exportCount: 1, saveCount: 1 });
+  } finally {
+    await tui.quit();
+  }
+});
+
+test('pressing s on a file recipe that the server declines to save shows its reason, not "Saved"', async (t) => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'parsely-tui-declined-'));
+  let saveRequests = 0;
+  const server = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    const { save } = JSON.parse(Buffer.concat(chunks).toString('utf8')) as { save: boolean };
+    if (save) saveRequests += 1;
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      success: true, recipe: SAMPLE_EPHEMERAL, saved: false, ...(save ? { warning: 'Your cookbook is full.' } : {}),
+    }));
+  });
+  await new Promise<void>((done) => server.listen(0, '127.0.0.1', done));
+
+  // The UI reads its login from the environment. Keep it away from the real one.
+  const env = {
+    PARSELY_API_KEY: TEST_API_KEY,
+    PARSELY_API_URL: `http://127.0.0.1:${(server.address() as { port: number }).port}`,
+    PARSELY_DISABLE_KEYCHAIN: '1',
+    XDG_CONFIG_HOME: dir,
+  };
+  const before = Object.fromEntries(Object.keys(env).map((name) => [name, process.env[name]]));
+  Object.assign(process.env, env);
+  t.after(async () => {
+    for (const [name, value] of Object.entries(before)) {
+      if (value === undefined) delete process.env[name];
+      else process.env[name] = value;
     }
-    assert.match(output, notice, `after pressing ${key}`);
+    await new Promise<void>((done) => server.close(() => done()));
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+
+  const file = path.join(dir, 'notes.md');
+  fs.writeFileSync(file, '# Roast chicken');
+  const tui = startTui({ initialUrl: file });
+  try {
+    await tui.see(/1 whole chicken/, 'after parsing');
+    await tui.press('s', /Your cookbook is full\./);
+    // A recipe marked as saved would answer "Already saved" without a request.
+    await tui.press('s', /Saving to Parsely/);
+    await tui.see(/Your cookbook is full\./, 'after the second try');
+    assert.equal(saveRequests, 2);
+  } finally {
+    await tui.quit();
+  }
+});
+
+test('--save on a file passes on why the server did not save it', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'parsely-file-unsaved-'));
+  const err = createCaptureStream();
+  try {
+    const result = await runCliCommand(parseCommand(['-', '--save', '--json']), {
+      ...loggedInEnv('https://parsely.us', dir),
+      stdin: Readable.from(['# Soup']),
+      stdout: createCaptureStream().stream,
+      stderr: err.stream,
+      fetchImpl: async () => Response.json({
+        success: true, saved: false, warning: 'Your cookbook is full.', recipe: SAMPLE_EPHEMERAL,
+      }),
+    });
+    assert.equal(result.exitCode, 1);
+    assert.match(err.read(), /Your cookbook is full\.[\s\S]*not saved/);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('cloud parse errors say what to do instead of printing server codes, and set the exit code', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'parsely-parse-errors-'));
+  const parse = async (input: string, status: number, body: unknown) => {
+    try {
+      await runCliCommand(parseCommand([input, '--save']), {
+        ...loggedInEnv('https://parsely.us', dir),
+        stdin: Readable.from(['# Soup']),
+        stdout: createCaptureStream().stream,
+        stderr: createCaptureStream().stream,
+        fetchImpl: async () => Response.json(body, { status }),
+      });
+    } catch (error) {
+      return { code: exitCodeForError(error), message: (error as Error).message };
+    }
+    return assert.fail('expected an error');
   };
 
   try {
-    await press('c', /Copied Markdown to clipboard/);
-    await press('e', /Exported Markdown to \/tmp\/shortcut-test-pasta\.md/);
-    await press('s', /Saved to your Parsely cookbook/);
-    assert.deepEqual({ copyCount, exportCount, saveCount }, { copyCount: 1, exportCount: 1, saveCount: 1 });
+    for (const input of ['https://example.com/soup', '-']) {
+      for (const [status, body, code, message] of [
+        [401, { error: 'invalid_token' }, 3, /expired or revoked\. Run `parsely login`/],
+        [200, { success: false, error: 'invalid_token' }, 3, /Run `parsely login`/],
+        [200, { success: false, error: 'insufficient_scope' }, 3, /does not have the access/],
+        [200, { success: false, error: 'not_found' }, 4, /could not find/],
+        [404, { error: 'Folder not found.' }, 4, /^Folder not found\.$/],
+        [429, { error: 'rate_limited' }, 1, /Too many requests/],
+        [503, { error: 'service_unavailable' }, 1, /temporarily unavailable/],
+        // Sentences are written for people already, so they pass through.
+        [422, { error: 'Could not find a recipe in this input.' }, 1, /^Could not find a recipe in this input\.$/],
+        [500, null, 1, /HTTP 500/],
+      ] as Array<[number, unknown, number, RegExp]>) {
+        const result = await parse(input, status, body);
+        assert.match(result.message, message);
+        assert.equal(result.code, code, `${input} ${status} ${JSON.stringify(body)}`);
+        assert.doesNotMatch(result.message, /[a-z]_[a-z]/, 'a bare server code');
+      }
+    }
+    const olderServer = await parse('-', 404, { error: 'not_found' });
+    assert.match(olderServer.message, /cannot read files or pasted text yet/);
+    assert.equal(olderServer.code, 1);
   } finally {
-    stdin.write('q');
-    await instance.waitUntilExit();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('get prints the recipe instead of opening the UI when there is no keyboard', async () => {
+  const server = await startMockParselyServer();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'parsely-no-keyboard-'));
+  const get = async (stdinIsTTY: boolean) => {
+    const out = createCaptureStream();
+    const result = await runCliCommand(parseCommand(['get', 'rec_1']), {
+      ...loggedInEnv(server.baseUrl, dir), stdout: out.stream, stdoutIsTTY: true, stdinIsTTY,
+    });
+    return { opensUi: result.openTui !== undefined, out: out.read() };
+  };
+  try {
+    const piped = await get(false);
+    assert.equal(piped.opensUi, false);
+    assert.match(piped.out, /^# Crisp Herb Roast Chicken/);
+    assert.deepEqual(await get(true), { opensUi: true, out: '' });
+  } finally {
+    await server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
   }
 });

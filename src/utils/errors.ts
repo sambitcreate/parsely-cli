@@ -27,6 +27,8 @@ export class ParselyApiError extends Error {
   }
 }
 
+const AUTH_ERROR_CODES = ['unauthorized', 'invalid_token', 'insufficient_scope', 'credential_unavailable'];
+
 export function exitCodeForError(error: unknown): number {
   if (error instanceof CliError) return error.exitCode;
   if (error instanceof ParselyApiError) {
@@ -36,7 +38,7 @@ export function exitCodeForError(error: unknown): number {
       return EXIT_CODES.notFound;
     }
     if (error.code === 'conflict') return EXIT_CODES.conflict;
-    if (error.code === 'insufficient_scope' || error.code === 'credential_unavailable') return EXIT_CODES.auth;
+    if (error.code && AUTH_ERROR_CODES.includes(error.code)) return EXIT_CODES.auth;
   }
   return EXIT_CODES.error;
 }
