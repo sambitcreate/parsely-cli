@@ -165,3 +165,10 @@ test('extractInstructions preserves HowToSection names and buildCompactBodyLines
   assert.ok(lines.includes('Slow Cooker'));
   assert.ok(lines.some((line) => line.startsWith('03 Cook on low')));
 });
+
+test('getLoadingDetail strips terminal escape sequences from status messages', () => {
+  assert.equal(
+    getLoadingDetail({ phase: 'browser', message: ' \u001b]2;title\u0007Loading \u001b[31mpage\u001b[0m ' }),
+    'Loading page',
+  );
+});
