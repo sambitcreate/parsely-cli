@@ -12,6 +12,7 @@ import {
   normalizeRecipeUrl,
   sanitizeTerminalText,
 } from '../utils/helpers.js';
+import { startBrowserProxy, type BrowserProxy } from '../utils/browser-proxy.js';
 import { safePublicFetchWithRedirects, UnsafeRedirectError } from '../utils/ssrf.js';
 
 /* ------------------------------------------------------------------ */
@@ -622,6 +623,7 @@ async function scrapeWithBrowser(
   if (!chromePath) return { recipe: null }; // No browser available – skip to AI
 
   let browser: Awaited<ReturnType<typeof puppeteer.launch>> | null = null;
+  let proxy: BrowserProxy | null = null;
   let settledHtml: string | undefined;
   let blockedNavigationError: UnsafeRedirectError | null = null;
   const onAbort = async () => {
@@ -637,16 +639,19 @@ async function scrapeWithBrowser(
   signal?.addEventListener('abort', onAbort, { once: true });
 
   try {
+    proxy = await startBrowserProxy(signal);
     browser = await puppeteer.launch({
       headless: true,
       executablePath: chromePath,
-      args: buildBrowserArgs(),
+      args: [...buildBrowserArgs(), ...proxy.args],
     });
 
     throwIfAborted(signal);
     const page = await browser.newPage();
     await configurePage(page);
 
+    // The proxy keeps every connection off the local network. This check covers
+    // this page only, and lets us say why a redirect was refused.
     await page.setRequestInterception(true);
     page.on('request', (request) => {
       void (async () => {
@@ -752,6 +757,7 @@ async function scrapeWithBrowser(
         // Ignore close errors during teardown.
       }
     }
+    await proxy?.close();
   }
 }
 

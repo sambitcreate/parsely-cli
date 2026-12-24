@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import dns from 'node:dns/promises';
 import http from 'node:http';
 import https from 'node:https';
+import net from 'node:net';
 import { EventEmitter } from 'node:events';
 import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -724,7 +725,12 @@ test('scrapeRecipe rethrows UnsafeRedirectError on 302 redirect to 127.0.0.1 wit
       },
     );
 
-    // Disable Chrome lookup so scrapeRecipe exercises the fallback fetchAiSource path directly
+    // Keep an installed Chrome from loading the page, so scrapeRecipe uses the
+    // fallback fetchAiSource path. Only the browser proxy passes a lookup function.
+    const realConnect = net.connect.bind(net) as (...args: unknown[]) => net.Socket;
+    t.mock.method(net, 'connect', (options: net.TcpNetConnectOpts, ...rest: unknown[]) => (
+      options.lookup ? new net.Socket().destroy(new Error('offline')) : realConnect(options, ...rest)
+    ));
     process.env['PUPPETEER_EXECUTABLE_PATH'] = '/nonexistent/chrome';
     process.env['CHROME_PATH'] = '/nonexistent/chrome';
     process.env['PATH'] = '';
@@ -748,8 +754,11 @@ test('scrapeRecipe rethrows UnsafeRedirectError on 302 redirect to 127.0.0.1 wit
     if (originalPath === undefined) delete process.env['PATH'];
     else process.env['PATH'] = originalPath;
 
-    await new Promise<void>((resolve) => originServer.close(() => resolve()));
-    await new Promise<void>((resolve) => internalServer.close(() => resolve()));
+    for (const server of [originServer, internalServer]) {
+      const closed = new Promise((resolve) => { server.close(resolve); });
+      server.closeAllConnections();
+      await closed;
+    }
   }
 });
 

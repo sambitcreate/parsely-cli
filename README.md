@@ -188,6 +188,7 @@ export PARSELY_DISABLE_BROWSER_SANDBOX=1   # disable Chromium OS sandbox (isolat
 
 - **`No structured recipe data was found on this page`** — Run `parsely login`, or set `OPENAI_API_KEY`
 - **Browser scraping skipped** — Install Chrome or Chromium for better results
+- **Pages do not load behind a company proxy** — Local scraping connects directly and ignores proxy settings, so recipe pages cannot reach your network. Run `parsely login` to parse with Parsely instead, if your network allows it to connect
 - **No recipe found** — AI fallback handles most sites, but results vary by site
 - **Terminal looks cleared while running** — Expected; Parsely uses the alternate screen and restores your previous terminal content when it exits
 - **Background color does not change** — Your terminal may be outside the built-in compatibility list or behind a multiplexer. Use `PARSELY_DISPLAY_PALETTE=1` to force palette updates on, or `PARSELY_DISPLAY_PALETTE=0` to disable them entirely
@@ -233,7 +234,7 @@ npm test
 
 ### How It Works
 
-1. **Browser Scraping** — Headless Chrome loads the page and extracts Schema.org JSON-LD recipe data
+1. **Browser Scraping** — Headless Chrome loads the page through a built-in proxy that connects to public addresses only, and extracts Schema.org JSON-LD recipe data
 2. **Parsing Stage** — Parsely scans and normalizes recipe schema before deciding whether the page is usable
 3. **AI Fallback** — OpenAI extracts data only when browser parsing cannot recover a recipe
 4. **Phase Transitions** — `src/app.tsx` moves `idle -> scraping -> display`, or `idle/scraping -> error -> scraping` when the retry form submits another URL

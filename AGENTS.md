@@ -89,6 +89,7 @@ The app is intentionally browser-first. Do not make AI the default path.
 - `src/components/LandingScreen.tsx`: idle/landing view
 - `src/components/URLInput.tsx`: paste-safe single-line URL input
 - `src/components/RecipeCard.tsx`: recipe presentation
+- `src/utils/browser-proxy.ts`: proxy that keeps Chromium off the local network; every launch must use its options
 - `src/utils/helpers.ts`: URL normalization and input sanitization
 - `src/utils/shortcuts.ts`: phase-aware keyboard shortcut helpers
 - `src/utils/text-layout.ts`: wrapping helpers for titles and instructions

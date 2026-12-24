@@ -71,6 +71,7 @@ The browser path now uses a more browser-like Puppeteer configuration (`userAgen
 | `src/app.tsx` | Root component — theme mode, layout switching, phase orchestration |
 | `src/theme.ts` | Theme registry, theme-mode detection, symbols — single source of truth for styling |
 | `src/services/scraper.ts` | All scraping logic — Puppeteer, Cheerio, OpenAI |
+| `src/utils/browser-proxy.ts` | Loopback SOCKS5 proxy for all Chromium traffic — connects to checked public addresses only |
 | `src/utils/helpers.ts` | ISO duration parser, URL validation, env config, URL host formatting |
 | `src/utils/terminal.ts` | Terminal capability detection, render-height policy, synchronized-output, palette helpers |
 | `src/hooks/useTerminalViewport.ts` | Terminal resize tracking |
@@ -85,6 +86,7 @@ The browser path now uses a more browser-like Puppeteer configuration (`userAgen
 | `src/components/Footer.tsx` | Status line and dynamic keybind hints based on current phase |
 | `src/components/ErrorDisplay.tsx` | Error recovery panel with troubleshooting guidance |
 | `test/helpers.test.ts` | Input normalization and URL validation coverage |
+| `test/browser-proxy.test.ts` | Proxy address rules, and a hostile page in real Chrome (skips without Chrome) |
 | `test/scraper.test.ts` | Schema extraction and challenge detection coverage |
 | `test/theme.test.ts` | Theme-mode detection and toggle coverage |
 | `test/terminal.test.ts` | Terminal compatibility matrix and palette/sync helper coverage |

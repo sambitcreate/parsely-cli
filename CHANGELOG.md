@@ -33,7 +33,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The OpenAI fallback asks for structured output, and retries once without it for models that do not support it.
 
 ### Security
-- Page requests and redirects to private or local addresses are blocked.
+- Recipe pages cannot reach private or local addresses, including through redirects, popups, WebSockets, WebRTC, or names that change address. Chromium's traffic goes through a proxy inside Parsely, so system proxy settings no longer apply to it.
 - Terminal escape sequences are removed from recipe text.
 - `OPENAI_BASE_URL` can no longer redirect the OpenAI key to another host.
 - Updated dependencies with known advisories.
