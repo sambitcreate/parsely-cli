@@ -387,8 +387,10 @@ export function isValidUrl(url: string): boolean {
     if (isPrivateIPv4(host)) return false;
   } else if (ipVersion === 6) {
     if (isPrivateIPv6(host)) return false;
-  } else if (/^[\d.:a-fA-F[\]]+$/.test(host) && host.includes('.')) {
-    // Reject malformed IP-like literals (e.g. octal or out-of-range quads).
+  } else if (host.includes(':') || /(^|\.)(\d+|0x[\da-f]*)$/.test(host)) {
+    // A name whose last label is a number (decimal, octal, or hex) is an IPv4
+    // literal to some resolvers, and no top-level domain is one. `new URL`
+    // turns most of these into plain quads, but not all, such as `0x7f.1..`.
     return false;
   }
 

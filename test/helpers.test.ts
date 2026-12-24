@@ -129,6 +129,30 @@ test('isValidUrl rejects RFC 1918 private IPv4 ranges', () => {
   assert.equal(isValidUrl('http://172.32.0.1'), true);
 });
 
+test('isValidUrl accepts names made of hex letters and digits', () => {
+  for (const host of ['cafe.de', 'decaf.de', 'www.cafe.de', '1.fc.de', '123.be', '0xcafe.de', '127.0.0.1.cafe.de']) {
+    assert.equal(isValidUrl(`https://${host}/recipe`), true, host);
+  }
+  assert.equal(normalizeRecipeUrl('cafe.de/recipe'), 'https://cafe.de/recipe');
+});
+
+test('isValidUrl rejects private addresses in every notation a resolver may accept', () => {
+  for (const host of [
+    // Hex, octal, single-number, and short forms of 127.0.0.1, 10.0.0.1, and 169.254.169.254.
+    '0x7f.0.0.1', '0x7f000001', '0x7f.1', '0X7F.0x0.0x0.0x1', '0177.0.0.1', '017700000001', '0177.1',
+    '2130706433', '127.1', '127.0.1', '0', '0x0', '012.0.0.1', '10.1', '0xa9.0xfe.0xa9.0xfe', '169.254.43518',
+    // Trailing dots, which `new URL` keeps, and full-width digits and dots, which it converts.
+    '127.0.0.1.', '127.0.0.1..', '0x7f.1..', '0x7f000001..', '0177.0.0.1..', '2130706433..', '127.1..',
+    '\uff11\uff12\uff17.0.0.1', '127\u30020\u30020\u30021',
+    // Not addresses at all, but never names either.
+    '256.0.0.1', '1.2.3.4.5', '08.0.0.1', '127.0.0.0x', 'cafe.1', 'example.0x7f',
+    '[::1]', '[0:0:0:0:0:0:0:1]', '[::]', '[::ffff:7f00:1]', '[::ffff:10.0.0.1]', '[::127.0.0.1]',
+    '[64:ff9b::7f00:1]', '[2002:7f00:1::]', '[fe80::1%25en0]', '[fd00::cafe]',
+  ]) {
+    assert.equal(isValidUrl(`http://${host}/`), false, host);
+  }
+});
+
 test('isValidUrl rejects cloud metadata and link-local IPv4', () => {
   assert.equal(isValidUrl('http://169.254.169.254/latest/meta-data'), false);
   assert.equal(isValidUrl('http://169.254.1.1'), false);
