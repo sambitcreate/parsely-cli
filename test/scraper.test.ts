@@ -743,7 +743,7 @@ test('scrapeRecipe rethrows UnsafeRedirectError on 302 redirect to 127.0.0.1 wit
     );
 
     // Keep an installed Chrome from loading the page, so scrapeRecipe uses the
-    // fallback fetchAiSource path. Only the browser proxy passes a lookup function.
+    // fallback fetchPageHtml path. Only the browser proxy passes a lookup function.
     const realConnect = net.connect.bind(net) as (...args: unknown[]) => net.Socket;
     t.mock.method(net, 'connect', (options: net.TcpNetConnectOpts, ...rest: unknown[]) => (
       options.lookup ? new net.Socket().destroy(new Error('offline')) : realConnect(options, ...rest)

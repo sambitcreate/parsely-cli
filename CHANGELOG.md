@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- The OpenAI fallback reads the text of the page, its titles and descriptions, and its recipe data, instead of the first 120,000 characters of HTML.
+
 ### Fixed
 - A server without link parsing is no longer reported as missing the CLI connection.
 - Recipe data wrapped in CDATA or comment markers is read.

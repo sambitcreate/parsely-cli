@@ -12,6 +12,7 @@ import {
   normalizeRecipeUrl,
   sanitizeTerminalText,
 } from '../utils/helpers.js';
+import { extractPageText } from './page-text.js';
 import { startBrowserProxy, type BrowserProxy } from '../utils/browser-proxy.js';
 import { safePublicFetchWithRedirects, UnsafeRedirectError } from '../utils/ssrf.js';
 
@@ -574,11 +575,7 @@ function formatTimeoutError(message: string, signal?: AbortSignal): Error {
   return signal?.aborted ? createAbortError() : new Error(message);
 }
 
-function limitAiSource(value: string): string {
-  return value.trim().slice(0, AI_SOURCE_LIMIT);
-}
-
-async function fetchAiSource(url: string, signal?: AbortSignal): Promise<string> {
+async function fetchPageHtml(url: string, signal?: AbortSignal): Promise<string> {
   throwIfAborted(signal);
 
   const { signal: timedSignal, cleanup } = createTimedSignal(signal, PAGE_TIMEOUT_MS);
@@ -597,7 +594,7 @@ async function fetchAiSource(url: string, signal?: AbortSignal): Promise<string>
       throw new Error(`Failed to load recipe page for AI fallback (${response.status})`);
     }
 
-    return limitAiSource(await response.text());
+    return await response.text();
   } catch (error) {
     if (error instanceof UnsafeRedirectError) {
       throw error;
@@ -1053,10 +1050,8 @@ export async function scrapeRecipe(
   onStatus({ phase: 'ai', message: 'Falling back to AI scraper\u2026' });
 
   try {
-    const pageSource = browserResult.html && browserResult.html.trim()
-      ? limitAiSource(browserResult.html)
-      : await fetchAiSource(normalizedUrl, signal);
-    const aiResult = await scrapeWithAI(normalizedUrl, pageSource, signal);
+    const html = browserResult.html?.trim() || await fetchPageHtml(normalizedUrl, signal);
+    const aiResult = await scrapeWithAI(normalizedUrl, extractPageText(html, AI_SOURCE_LIMIT), signal);
     onStatus({ phase: 'done', message: 'Recipe extracted via AI!', recipe: aiResult });
     return aiResult;
   } catch (error) {
