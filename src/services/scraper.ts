@@ -4,22 +4,16 @@ import OpenAI from 'openai';
 import { z } from 'zod';
 import { constants as fsConstants } from 'node:fs';
 import { access } from 'node:fs/promises';
-import http from 'node:http';
-import https from 'node:https';
-import net from 'node:net';
-import { delimiter, join } from 'node:path';
-import { Readable } from 'node:stream';
+import { delimiter, isAbsolute, join } from 'node:path';
 import {
-  isValidUrl,
+  assertSafePublicUrl,
   isoToMinutes,
   loadConfig,
   normalizeRecipeUrl,
-  resolveSafeUrl,
   sanitizeTerminalText,
-  UnsafeUrlError,
-  type DnsLookupFn,
-  type ResolvedSafeUrl,
 } from '../utils/helpers.js';
+import { startBrowserProxy, type BrowserProxy } from '../utils/browser-proxy.js';
+import { safePublicFetchWithRedirects, UnsafeRedirectError } from '../utils/ssrf.js';
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                              */
@@ -35,7 +29,20 @@ export interface NutritionInfo {
   sodiumContent?: string | null;
 }
 
+export interface RecipeVideoMetadata {
+  name?: string | null;
+  description?: string | null;
+  url?: string | null;
+  contentUrl?: string | null;
+  embedUrl?: string | null;
+  thumbnailUrl?: string | null;
+  duration?: string | null;
+  uploadDate?: string | null;
+}
+
 export interface Recipe {
+  id?: string;
+  recipeId?: string;
   name?: string;
   description?: string;
   prepTime: number;
@@ -44,11 +51,32 @@ export interface Recipe {
   servings: number;
   recipeIngredient?: string[];
   recipeInstructions?: Array<string | { text?: string; itemListElement?: Array<{ text?: string }> }>;
+  originalUrl?: string;
+  imageUrl?: string;
   nutrition?: NutritionInfo | null;
-  source: 'browser' | 'ai';
+  tags?: string[];
+  rating?: number | null;
+  reviewCount?: number | null;
+  yieldText?: string | null;
+  yieldQuantity?: number | null;
+  yieldUnit?: string | null;
+  ingredientSections?: string[];
+  instructionSections?: string[];
+  video?: RecipeVideoMetadata | null;
+  createdAt?: string;
+  saved?: boolean;
+  isPrivate?: boolean;
+  folderId?: string | null;
+  notes?: string | null;
+  personalNotes?: string | null;
+  /** Identifies this version of the text; `edit` needs it to replace lists. */
+  revision?: string;
+  /** True when Parsely shortened the recipe to fit its response limits. */
+  truncated?: boolean;
+  source: 'browser' | 'ai' | 'cloud' | 'cookbook';
 }
 
-export type ScrapePhase = 'browser' | 'parsing' | 'ai' | 'done' | 'error';
+export type ScrapePhase = 'browser' | 'parsing' | 'ai' | 'cloud' | 'done' | 'error';
 
 export interface ScrapeStatus {
   phase: ScrapePhase;
@@ -56,23 +84,35 @@ export interface ScrapeStatus {
   recipe?: Recipe;
 }
 
+const DEFAULT_BROWSER_ARGS = [
+  '--disable-blink-features=AutomationControlled',
+] as const;
+
+const SANDBOX_DISABLED_ARGS = [
+  '--no-sandbox',
+  '--disable-setuid-sandbox',
+] as const;
+
+const BROWSER_SANDBOX_ERROR_PATTERN =
+  /no usable sandbox|without --no-sandbox is not supported|suid sandbox|failed to move to new namespace/i;
+
 /**
- * Detect container/CI environments where Chromium's setuid/seccomp sandbox
- * is typically unavailable. On local desktops we keep the Chromium sandbox
- * enabled to reduce blast radius against malicious recipe pages.
+ * Build Chromium launch arguments.
+ * Keeps the native OS sandbox enabled by default; callers in restricted
+ * containers may opt out explicitly via PARSELY_DISABLE_BROWSER_SANDBOX=1.
  */
-export function isContainerEnvironment(env: NodeJS.ProcessEnv = process.env): boolean {
-  return Boolean(env['CI'] || env['DOCKER'] || env['KUBERNETES_SERVICE_HOST']);
+export function buildBrowserArgs(env: NodeJS.ProcessEnv = process.env): string[] {
+  if (env['PARSELY_DISABLE_BROWSER_SANDBOX'] === '1') {
+    return [...DEFAULT_BROWSER_ARGS, ...SANDBOX_DISABLED_ARGS];
+  }
+
+  return [...DEFAULT_BROWSER_ARGS];
 }
 
-export function getBrowserArgs(env: NodeJS.ProcessEnv = process.env): string[] {
-  return [
-    ...(isContainerEnvironment(env) ? ['--no-sandbox', '--disable-setuid-sandbox'] : []),
-    '--disable-blink-features=AutomationControlled',
-  ];
+export function isBrowserSandboxError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return BROWSER_SANDBOX_ERROR_PATTERN.test(message);
 }
-
-export const BROWSER_ARGS = getBrowserArgs();
 
 const BROWSER_USER_AGENT =
   'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 ' +
@@ -82,8 +122,12 @@ const PAGE_TIMEOUT_MS = 20_000;
 const NETWORK_IDLE_TIMEOUT_MS = 5_000;
 const AI_TIMEOUT_MS = 30_000;
 export const AI_SOURCE_LIMIT = 50 * 1024;
-const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
-const MAX_SAFE_REDIRECTS = 10;
+export const OPENAI_BASE_URL = 'https://api.openai.com/v1';
+
+const STARTUP_BROWSER_ENV_PATHS = [
+  process.env['PUPPETEER_EXECUTABLE_PATH'],
+  process.env['CHROME_PATH'],
+];
 
 /* ------------------------------------------------------------------ */
 /*  JSON-LD helpers                                                    */
@@ -166,8 +210,8 @@ function normalizeText(value: unknown): string | undefined {
     return undefined;
   }
 
-  const $ = cheerio.load(`<body>${sanitizeTerminalText(trimmed)}</body>`);
-  const text = $('body').text().replace(/\s+/g, ' ').trim();
+  const $ = cheerio.load(`<body>${trimmed}</body>`);
+  const text = sanitizeTerminalText($('body').text()).replace(/\s+/g, ' ').trim();
   return text || undefined;
 }
 
@@ -281,11 +325,11 @@ function normalizeNutrition(value: unknown): NutritionInfo | null {
 
   const pick = (key: string): string | null => {
     const v = raw[key];
-    if (typeof v === 'string' && v.trim()) return v.trim();
+    if (typeof v === 'string') return normalizeText(v) ?? null;
     if (typeof v === 'number' && Number.isFinite(v)) return String(v);
     if (isRecord(v)) {
       const nested = v['value'];
-      if (typeof nested === 'string' && nested.trim()) return nested.trim();
+      if (typeof nested === 'string') return normalizeText(nested) ?? null;
       if (typeof nested === 'number' && Number.isFinite(nested)) return String(nested);
     }
     return null;
@@ -449,12 +493,17 @@ async function findExecutableOnPath(names: string[]): Promise<string | null> {
   return null;
 }
 
-async function findChrome(): Promise<string | null> {
+export async function findChrome(
+  envPaths: ReadonlyArray<string | undefined> = STARTUP_BROWSER_ENV_PATHS,
+): Promise<string | null> {
+  const trustedEnvPaths = envPaths.filter(
+    (candidate): candidate is string =>
+      typeof candidate === 'string' && candidate.length > 0 && isAbsolute(candidate),
+  );
   const candidates = [
-    process.env['PUPPETEER_EXECUTABLE_PATH'],
-    process.env['CHROME_PATH'],
+    ...trustedEnvPaths,
     ...CHROME_PATHS,
-  ].filter((path): path is string => Boolean(path));
+  ];
 
   for (const candidate of candidates) {
     try {
@@ -480,7 +529,7 @@ function throwIfAborted(signal?: AbortSignal): void {
   }
 }
 
-async function configurePage(page: BrowserPageLike) {
+async function configurePage(page: Awaited<ReturnType<Awaited<ReturnType<typeof puppeteer.launch>>['newPage']>>) {
   await page.setUserAgent(BROWSER_USER_AGENT);
   await page.setExtraHTTPHeaders({ 'accept-language': 'en-US,en;q=0.9' });
   await page.evaluateOnNewDocument(() => {
@@ -533,177 +582,6 @@ function emitStatus(
   onStatus?.(status);
 }
 
-export class UnsafeRedirectError extends UnsafeUrlError {
-  constructor(message: string) {
-    super(message);
-    this.name = 'UnsafeRedirectError';
-  }
-}
-
-export interface SafePublicFetchInit {
-  method?: 'GET' | 'HEAD';
-  headers?: Record<string, string>;
-  signal?: AbortSignal;
-  lookup?: DnsLookupFn;
-}
-
-export type SafePublicFetcher = (
-  inputUrl: string,
-  init?: SafePublicFetchInit,
-) => Promise<Response>;
-
-function nodeHeadersToWebHeaders(rawHeaders: string[]): Headers {
-  const headers = new Headers();
-  for (let i = 0; i < rawHeaders.length; i += 2) {
-    const name = rawHeaders[i];
-    const value = rawHeaders[i + 1];
-    if (name && value != null) {
-      headers.append(name, value);
-    }
-  }
-  return headers;
-}
-
-function cancelResponseBody(response: Response): void {
-  if (!response.body) return;
-  try {
-    void response.body.cancel().catch(() => undefined);
-  } catch {
-    // Ignore cleanup errors on non-standard streams.
-  }
-}
-
-/**
- * Perform a single HTTP(S) request pinned to a DNS-validated public IP address.
- * Prevents DNS rebinding between URL validation and socket connection.
- */
-export async function safePublicFetch(
-  inputUrl: string,
-  init: SafePublicFetchInit = {},
-): Promise<Response> {
-  throwIfAborted(init.signal);
-  const resolved = await resolveSafeUrl(inputUrl, {
-    signal: init.signal,
-    lookup: init.lookup,
-  });
-  throwIfAborted(init.signal);
-
-  const { url, hostname, address } = resolved;
-  const port = url.port ? Number(url.port) : url.protocol === 'https:' ? 443 : 80;
-  const requestModule = url.protocol === 'https:' ? https : http;
-  const path = `${url.pathname}${url.search}`;
-  const headers: Record<string, string> = {
-    ...init.headers,
-    Host: url.host,
-  };
-
-  return await new Promise<Response>((resolvePromise, rejectPromise) => {
-    const req = requestModule.request(
-      {
-        protocol: url.protocol,
-        hostname: address,
-        port,
-        path,
-        method: init.method ?? 'GET',
-        headers,
-        servername: hostname,
-      },
-      (res) => {
-        try {
-          const status = res.statusCode ?? 0;
-          const hasNoBody = init.method === 'HEAD' || [204, 205, 304].includes(status);
-          const response = new Response(
-            hasNoBody ? null : (Readable.toWeb(res) as ReadableStream),
-            {
-              status,
-              statusText: res.statusMessage,
-              headers: nodeHeadersToWebHeaders(res.rawHeaders),
-            },
-          );
-          if (hasNoBody) res.resume();
-          resolvePromise(response);
-        } catch (error) {
-          res.destroy();
-          rejectPromise(error);
-        }
-      },
-    );
-
-    const onAbort = () => {
-      req.destroy(createAbortError());
-    };
-    req.on('error', rejectPromise);
-    req.once('close', () => init.signal?.removeEventListener('abort', onAbort));
-    if (init.signal) {
-      if (init.signal.aborted) {
-        onAbort();
-        return;
-      }
-      init.signal.addEventListener('abort', onAbort, { once: true });
-    }
-    req.end();
-  });
-}
-
-/**
- * Follow HTTP redirects manually while validating every hop with `resolveSafeUrl`
- * and connecting via the DNS-pinned `fetcher`.
- */
-export async function safePublicFetchWithRedirects(
-  inputUrl: string,
-  init: SafePublicFetchInit = {},
-  fetcher: SafePublicFetcher = safePublicFetch,
-): Promise<{ response: Response; finalUrl: string; redirectCount: number }> {
-  let currentUrl = inputUrl;
-  let redirectCount = 0;
-
-  while (true) {
-    throwIfAborted(init.signal);
-    const response = await fetcher(currentUrl, {
-      ...init,
-      method: 'GET',
-    });
-
-    if (!REDIRECT_STATUSES.has(response.status)) {
-      return { response, finalUrl: currentUrl, redirectCount };
-    }
-
-    if (redirectCount >= MAX_SAFE_REDIRECTS) {
-      cancelResponseBody(response);
-      throw new UnsafeRedirectError('Too many redirects while fetching recipe page');
-    }
-
-    const location = response.headers.get('location');
-    if (!location) {
-      return { response, finalUrl: currentUrl, redirectCount };
-    }
-
-    let nextUrl: string;
-    try {
-      nextUrl = new URL(location, currentUrl).href;
-    } catch {
-      cancelResponseBody(response);
-      throw new UnsafeRedirectError('Redirect target URL could not be parsed');
-    }
-
-    try {
-      await resolveSafeUrl(nextUrl, { signal: init.signal, lookup: init.lookup });
-    } catch (error) {
-      cancelResponseBody(response);
-      if (init.signal?.aborted || (error instanceof Error && error.name === 'AbortError')) {
-        throw createAbortError();
-      }
-      throw new UnsafeRedirectError(
-        error instanceof Error ? error.message : 'Redirect target is not a safe public URL',
-      );
-    }
-
-    cancelResponseBody(response);
-    currentUrl = nextUrl;
-    redirectCount += 1;
-  }
-}
-
 export function limitAiSource(
   value: string,
   onStatus?: (status: ScrapeStatus) => void,
@@ -720,59 +598,10 @@ export function limitAiSource(
   return trimmed;
 }
 
-export interface BrowserPageLike {
-  setUserAgent: (userAgent: string) => Promise<void>;
-  setExtraHTTPHeaders: (headers: Record<string, string>) => Promise<void>;
-  evaluateOnNewDocument: (fn: () => void) => Promise<void>;
-  setRequestInterception?: (value: boolean) => Promise<void>;
-  on?: (event: string, handler: (...args: any[]) => void) => void;
-  goto: (url: string, options: { waitUntil: 'domcontentloaded'; timeout: number }) => Promise<unknown>;
-  waitForNetworkIdle: (options: { idleTime: number; timeout: number }) => Promise<unknown>;
-  content: () => Promise<string>;
-  url?: () => string;
-  waitForFunction: (fn: () => boolean, options: { timeout: number }) => Promise<unknown>;
-}
-
-export interface BrowserLike {
-  newPage: () => Promise<BrowserPageLike>;
-  close: () => Promise<void>;
-}
-
-export interface OpenAiClientLike {
-  chat: {
-    completions: {
-      create: (
-        body: {
-          model: string;
-          temperature: number;
-          messages: Array<{ role: 'system' | 'user'; content: string }>;
-          response_format: { type: 'json_object' };
-        },
-        options?: { signal?: AbortSignal },
-      ) => Promise<{ choices: Array<{ message?: { content?: string | null } }> }>;
-    };
-  };
-}
-
-export interface ScrapeDependencies {
-  findChrome?: () => Promise<string | null>;
-  launchBrowser?: (options: {
-    headless: true;
-    executablePath: string;
-    args: string[];
-  }) => Promise<BrowserLike>;
-  lookup?: DnsLookupFn;
-  fetcher?: SafePublicFetcher;
-  loadConfig?: () => { openaiApiKey?: string };
-  createOpenAiClient?: (apiKey: string) => OpenAiClientLike;
-  env?: NodeJS.ProcessEnv;
-}
-
 async function fetchAiSource(
   url: string,
   signal?: AbortSignal,
   onStatus?: (status: ScrapeStatus) => void,
-  deps: ScrapeDependencies = {},
 ): Promise<string> {
   throwIfAborted(signal);
   emitStatus(onStatus, signal, { phase: 'ai', message: 'Fetching page for AI fallback\u2026' });
@@ -780,20 +609,16 @@ async function fetchAiSource(
   const { signal: timedSignal, cleanup } = createTimedSignal(signal, PAGE_TIMEOUT_MS);
 
   try {
-    const { response } = await safePublicFetchWithRedirects(
-      url,
-      {
-        headers: {
-          'accept-language': 'en-US,en;q=0.9',
-          'user-agent': BROWSER_USER_AGENT,
-        },
-        signal: timedSignal,
-        lookup: deps.lookup,
+    const { response } = await safePublicFetchWithRedirects(url, {
+      headers: {
+        'accept-language': 'en-US,en;q=0.9',
+        'user-agent': BROWSER_USER_AGENT,
       },
-      deps.fetcher ?? safePublicFetch,
-    );
+      signal: timedSignal,
+    });
 
     if (!response.ok) {
+      void response.body?.cancel().catch(() => undefined);
       throw new Error(`Failed to load recipe page for AI fallback (${response.status})`);
     }
 
@@ -802,10 +627,9 @@ async function fetchAiSource(
     throwIfAborted(signal);
     return limitAiSource(text, onStatus, signal);
   } catch (error) {
-    if (error instanceof UnsafeUrlError) {
+    if (error instanceof UnsafeRedirectError) {
       throw error;
     }
-
     if (timedSignal.aborted) {
       throw formatTimeoutError('Timed out loading recipe page for AI fallback', signal);
     }
@@ -820,30 +644,19 @@ async function fetchAiSource(
 /*  Scraping strategies                                                */
 /* ------------------------------------------------------------------ */
 
-function buildHostResolverRule(resolved: ResolvedSafeUrl): string | null {
-  if (net.isIP(resolved.hostname) !== 0) {
-    return null;
-  }
-  const pinnedIp = resolved.family === 6 ? `[${resolved.address}]` : resolved.address;
-  return `--host-resolver-rules=MAP ${resolved.hostname} ${pinnedIp}`;
-}
-
 async function scrapeWithBrowser(
   url: string,
-  initialResolved: ResolvedSafeUrl,
   onStatus?: (status: ScrapeStatus) => void,
   signal?: AbortSignal,
-  deps: ScrapeDependencies = {},
 ): Promise<{ recipe: Recipe | null; html?: string }> {
   throwIfAborted(signal);
-  const chromePath = await (deps.findChrome ?? findChrome)();
+  const chromePath = await findChrome();
   if (!chromePath) return { recipe: null }; // No browser available – skip to AI
 
-  let browser: BrowserLike | null = null;
+  let browser: Awaited<ReturnType<typeof puppeteer.launch>> | null = null;
+  let proxy: BrowserProxy | null = null;
   let settledHtml: string | undefined;
-  let blockedNavigationError: UnsafeUrlError | null = null;
-  const hostSafetyCache = new Map<string, boolean>([[initialResolved.hostname, true]]);
-
+  let blockedNavigationError: UnsafeRedirectError | null = null;
   const onAbort = async () => {
     if (browser) {
       try {
@@ -857,91 +670,62 @@ async function scrapeWithBrowser(
   signal?.addEventListener('abort', onAbort, { once: true });
 
   try {
-    const hostPinArg = buildHostResolverRule(initialResolved);
-    const launchArgs = [
-      ...getBrowserArgs(deps.env),
-      ...(hostPinArg ? [hostPinArg] : []),
-    ];
-
-    const launchFn = deps.launchBrowser ?? (puppeteer.launch as unknown as NonNullable<ScrapeDependencies['launchBrowser']>);
-    browser = await launchFn({
+    proxy = await startBrowserProxy(signal);
+    browser = await puppeteer.launch({
       headless: true,
       executablePath: chromePath,
-      args: launchArgs,
+      args: [...buildBrowserArgs(), ...proxy.args],
     });
 
     throwIfAborted(signal);
     const page = await browser.newPage();
     await configurePage(page);
 
-    if (page.setRequestInterception && page.on) {
-      await page.setRequestInterception(true);
-      page.on('request', (request: {
-        url: () => string;
-        isNavigationRequest?: () => boolean;
-        isInterceptResolutionHandled?: () => boolean;
-        continue: () => Promise<void>;
-        abort: (errorCode?: string) => Promise<void>;
-      }) => {
-        void (async () => {
-          if (request.isInterceptResolutionHandled?.()) {
+    // The proxy keeps every connection off the local network. This check covers
+    // this page only, and lets us say why a redirect was refused.
+    await page.setRequestInterception(true);
+    page.on('request', (request) => {
+      void (async () => {
+        if (signal?.aborted) {
+          try {
+            await request.abort('aborted');
+          } catch {
+            // Ignore teardown errors when aborting.
+          }
+          return;
+        }
+
+        try {
+          await assertSafePublicUrl(request.url(), signal);
+          if (signal?.aborted) {
+            await request.abort('aborted');
             return;
           }
-
-          const reqUrl = request.url();
-          const isNav = Boolean(request.isNavigationRequest?.());
-
-          if (reqUrl === 'about:blank' || (!isNav && reqUrl.startsWith('data:'))) {
-            await request.continue().catch(() => undefined);
-            return;
-          }
-
-          if (!isValidUrl(reqUrl)) {
-            if (isNav) {
-              blockedNavigationError = new UnsafeRedirectError(`Blocked navigation to unsafe URL: ${reqUrl}`);
+          await request.continue();
+        } catch (error) {
+          if (signal?.aborted || (error instanceof Error && error.name === 'AbortError')) {
+            try {
+              await request.abort('aborted');
+            } catch {
+              // Ignore teardown errors when aborting.
             }
-            await request.abort('blockedbyclient').catch(() => undefined);
             return;
+          }
+
+          if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+            blockedNavigationError ??= new UnsafeRedirectError(
+              error instanceof Error ? error.message : 'Blocked navigation to unsafe URL',
+            );
           }
 
           try {
-            const parsed = new URL(reqUrl);
-            const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
-            const cached = hostSafetyCache.get(host);
-            if (cached === true) {
-              await request.continue().catch(() => undefined);
-              return;
-            }
-            if (cached === false) {
-              if (isNav) {
-                blockedNavigationError = new UnsafeRedirectError(`Blocked navigation to unsafe host: ${host}`);
-              }
-              await request.abort('blockedbyclient').catch(() => undefined);
-              return;
-            }
-
-            await resolveSafeUrl(reqUrl, { signal, lookup: deps.lookup });
-            hostSafetyCache.set(host, true);
-            await request.continue().catch(() => undefined);
-          } catch (err) {
-            if (isNav && !(err instanceof Error && err.name === 'AbortError')) {
-              blockedNavigationError = new UnsafeRedirectError(
-                err instanceof Error ? err.message : `Blocked navigation to unsafe URL: ${reqUrl}`,
-              );
-            }
-            try {
-              const host = new URL(reqUrl).hostname.toLowerCase().replace(/\.$/, '');
-              if (!(err instanceof Error && err.name === 'AbortError')) {
-                hostSafetyCache.set(host, false);
-              }
-            } catch {
-              // Ignore malformed URL when caching.
-            }
-            await request.abort('blockedbyclient').catch(() => undefined);
+            await request.abort('blockedbyclient');
+          } catch {
+            // Ignore teardown errors when aborting.
           }
-        })();
-      });
-    }
+        }
+      })();
+    });
 
     emitStatus(onStatus, signal, { phase: 'browser', message: 'Loading recipe page\u2026' });
     await page.goto(url, { waitUntil: 'domcontentloaded', timeout: PAGE_TIMEOUT_MS });
@@ -950,14 +734,8 @@ async function scrapeWithBrowser(
     }
 
     await page.waitForNetworkIdle({ idleTime: 500, timeout: NETWORK_IDLE_TIMEOUT_MS }).catch(() => undefined);
-
     if (blockedNavigationError) {
       throw blockedNavigationError;
-    }
-
-    const finalPageUrl = page.url?.();
-    if (finalPageUrl && finalPageUrl !== 'about:blank' && finalPageUrl !== url) {
-      await resolveSafeUrl(finalPageUrl, { signal, lookup: deps.lookup });
     }
 
     throwIfAborted(signal);
@@ -979,6 +757,10 @@ async function scrapeWithBrowser(
       });
     }
 
+    if (blockedNavigationError) {
+      throw blockedNavigationError;
+    }
+
     throwIfAborted(signal);
     settledHtml = await page.content();
 
@@ -996,14 +778,14 @@ async function scrapeWithBrowser(
       throw blockedNavigationError;
     }
 
-    if (error instanceof UnsafeUrlError) {
+    if (error instanceof UnsafeRedirectError) {
       throw error;
     }
 
-    emitStatus(onStatus, signal, {
-      phase: 'browser',
-      message: 'Browser extraction failed. Preparing AI fallback\u2026',
-    });
+    const failureMessage = isBrowserSandboxError(error)
+      ? 'Browser sandbox unavailable. In isolated containers, set PARSELY_DISABLE_BROWSER_SANDBOX=1. Preparing AI fallback\u2026'
+      : 'Browser extraction failed. Preparing AI fallback\u2026';
+    emitStatus(onStatus, signal, { phase: 'browser', message: failureMessage });
     return { recipe: null, html: settledHtml };
   } finally {
     signal?.removeEventListener('abort', onAbort);
@@ -1014,6 +796,7 @@ async function scrapeWithBrowser(
         // Ignore close errors during teardown.
       }
     }
+    await proxy?.close();
   }
 }
 
@@ -1078,6 +861,57 @@ export const aiRecipeSchema = z.object({
     .nullish(),
 });
 
+const nullableString = { type: ['string', 'null'] };
+const NUTRITION_PROPERTIES = Object.fromEntries(
+  Object.keys(aiRecipeSchema.shape.nutrition.unwrap().unwrap().shape).map((key) => [key, nullableString]),
+);
+
+/**
+ * Structured-output schema sent to OpenAI. Strict mode needs every property
+ * listed as required, so this is narrower than `aiRecipeSchema`, which still
+ * validates the answer.
+ */
+const AI_RESPONSE_FORMAT: OpenAI.ResponseFormatJSONSchema = {
+  type: 'json_schema',
+  json_schema: {
+    name: 'recipe',
+    strict: true,
+    schema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string' },
+        description: { type: 'string' },
+        prepTime: { type: 'number' },
+        cookTime: { type: 'number' },
+        totalTime: { type: 'number' },
+        servings: { type: 'number' },
+        recipeIngredient: { type: 'array', items: { type: 'string' } },
+        recipeInstructions: { type: 'array', items: { type: 'string' } },
+        nutrition: {
+          anyOf: [
+            {
+              type: 'object',
+              properties: NUTRITION_PROPERTIES,
+              required: Object.keys(NUTRITION_PROPERTIES),
+              additionalProperties: false,
+            },
+            { type: 'null' },
+          ],
+        },
+      },
+      required: Object.keys(aiRecipeSchema.shape),
+      additionalProperties: false,
+    },
+  },
+};
+
+/** True when the API refused the request because of `response_format`. */
+function rejectsResponseFormat(error: unknown): boolean {
+  return error instanceof OpenAI.APIError
+    && error.status === 400
+    && (error.param?.startsWith('response_format') || /response_format|json_schema/i.test(error.message));
+}
+
 /**
  * Parse + validate the raw AI response content. Throws a clear error if the
  * content is not valid JSON or does not match the expected recipe shape.
@@ -1085,7 +919,8 @@ export const aiRecipeSchema = z.object({
 export function parseAiRecipeResponse(content: string): Record<string, unknown> {
   let parsed: unknown;
   try {
-    parsed = JSON.parse(content);
+    // Without a response format, models often wrap JSON in a Markdown code fence.
+    parsed = JSON.parse(content.trim().replace(/^```(?:json)?\s*|\s*```$/gi, ''));
   } catch {
     throw new Error('AI response was invalid JSON');
   }
@@ -1100,48 +935,89 @@ export function parseAiRecipeResponse(content: string): Record<string, unknown> 
   return result.data as Record<string, unknown>;
 }
 
-async function scrapeWithAI(
-  url: string,
-  pageSource: string,
-  signal?: AbortSignal,
-  deps: ScrapeDependencies = {},
-): Promise<Recipe> {
+export const DEFAULT_OPENAI_MODEL = 'gpt-6-luna';
+
+/**
+ * Model settings for the OpenAI fallback. PARSELY_OPENAI_MODEL lets users move
+ * on when a model is retired without waiting for a release.
+ */
+export function getOpenAIModelOptions(env: NodeJS.ProcessEnv = process.env): {
+  model: string;
+  reasoning_effort?: 'none';
+  temperature?: number;
+} {
+  const override = env['PARSELY_OPENAI_MODEL']?.trim();
+  if (override && override !== DEFAULT_OPENAI_MODEL) {
+    // Other models may reject these tuning parameters.
+    return { model: override };
+  }
+  // Temperature is only accepted when reasoning is off.
+  return { model: DEFAULT_OPENAI_MODEL, reasoning_effort: 'none', temperature: 0.2 };
+}
+
+/** Explain a retired or unavailable model instead of surfacing a bare 404. */
+export function describeOpenAIError(error: unknown, model: string): unknown {
+  if (error instanceof OpenAI.APIError && (error.code === 'model_not_found' || error.status === 404)) {
+    return new Error(
+      `OpenAI model "${model}" is not available to your API key. `
+      + 'Set PARSELY_OPENAI_MODEL to another model, update Parsely CLI, or run `parsely login`.',
+    );
+  }
+  return error;
+}
+
+export function createOpenAIClient(apiKey: string): OpenAI {
+  return new OpenAI({
+    apiKey,
+    baseURL: OPENAI_BASE_URL,
+  });
+}
+
+async function scrapeWithAI(url: string, pageSource: string, signal?: AbortSignal): Promise<Recipe> {
   throwIfAborted(signal);
-  const { openaiApiKey } = (deps.loadConfig ?? loadConfig)();
+  const { openaiApiKey } = loadConfig();
   if (!openaiApiKey || openaiApiKey === 'YOUR_API_KEY_HERE') {
     throw new Error(
-      'OpenAI API key not found. Create a .env.local file with OPENAI_API_KEY=your_key',
+      'No structured recipe data was found on this page. Run `parsely login` to parse it with Parsely, or set OPENAI_API_KEY (or add it to ~/.config/parsely/.env) to use your own OpenAI key.',
     );
   }
 
-  const client = deps.createOpenAiClient
-    ? deps.createOpenAiClient(openaiApiKey)
-    : new OpenAI({ apiKey: openaiApiKey });
+  const client = createOpenAIClient(openaiApiKey);
   const { signal: timedSignal, cleanup } = createTimedSignal(signal, AI_TIMEOUT_MS);
-  let response: { choices: Array<{ message?: { content?: string | null } }> };
+  const modelOptions = getOpenAIModelOptions();
+  let response: OpenAI.Chat.Completions.ChatCompletion;
+
+  const request: OpenAI.Chat.Completions.ChatCompletionCreateParamsNonStreaming = {
+    ...modelOptions,
+    messages: [
+      {
+        role: 'system',
+        content: AI_SYSTEM_PROMPT,
+      },
+      {
+        role: 'user',
+        content: buildAiUserPrompt(url, pageSource),
+      },
+    ],
+  };
 
   try {
-    response = await client.chat.completions.create({
-      model: 'gpt-4o-mini',
-      temperature: 0.2,
-      messages: [
-        {
-          role: 'system',
-          content: AI_SYSTEM_PROMPT,
-        },
-        {
-          role: 'user',
-          content: buildAiUserPrompt(url, pageSource),
-        },
-      ],
-      response_format: { type: 'json_object' },
-    }, { signal: timedSignal });
+    try {
+      response = await client.chat.completions.create(
+        { ...request, response_format: AI_RESPONSE_FORMAT },
+        { signal: timedSignal },
+      );
+    } catch (error) {
+      if (!rejectsResponseFormat(error)) throw error;
+      // The model does not take this parameter. The prompt already asks for JSON.
+      response = await client.chat.completions.create(request, { signal: timedSignal });
+    }
   } catch (error) {
     if (timedSignal.aborted) {
       throw formatTimeoutError('AI recipe extraction timed out', signal);
     }
 
-    throw error;
+    throw describeOpenAIError(error, modelOptions.model);
   } finally {
     cleanup();
   }
@@ -1172,7 +1048,6 @@ export async function scrapeRecipe(
   url: string,
   onStatus: (status: ScrapeStatus) => void,
   signal?: AbortSignal,
-  deps: ScrapeDependencies = {},
 ): Promise<Recipe> {
   throwIfAborted(signal);
 
@@ -1183,17 +1058,14 @@ export async function scrapeRecipe(
     throw error;
   }
 
-  let initialResolved: ResolvedSafeUrl;
   try {
-    initialResolved = await resolveSafeUrl(normalizedUrl, {
-      signal,
-      lookup: deps.lookup,
-    });
+    await assertSafePublicUrl(normalizedUrl, signal);
   } catch (error) {
     if (signal?.aborted || (error instanceof Error && error.name === 'AbortError')) {
       throw createAbortError();
     }
-    const message = error instanceof Error ? error.message : 'URL is not a safe public http(s) URL';
+
+    const message = error instanceof Error ? error.message : 'Unknown error occurred';
     emitStatus(onStatus, signal, { phase: 'error', message });
     throw error;
   }
@@ -1202,13 +1074,17 @@ export async function scrapeRecipe(
   emitStatus(onStatus, signal, { phase: 'browser', message: 'Launching browser\u2026' });
   let browserResult: { recipe: Recipe | null; html?: string };
   try {
-    browserResult = await scrapeWithBrowser(normalizedUrl, initialResolved, onStatus, signal, deps);
+    browserResult = await scrapeWithBrowser(normalizedUrl, onStatus, signal);
   } catch (error) {
     if (signal?.aborted || (error instanceof Error && error.name === 'AbortError')) {
       throw createAbortError();
     }
-    const message = error instanceof Error ? error.message : 'Browser scrape blocked';
-    emitStatus(onStatus, signal, { phase: 'error', message });
+
+    if (error instanceof UnsafeRedirectError) {
+      emitStatus(onStatus, signal, { phase: 'error', message: error.message });
+      throw error;
+    }
+
     throw error;
   }
 
@@ -1225,8 +1101,8 @@ export async function scrapeRecipe(
   try {
     const pageSource = browserResult.html && browserResult.html.trim()
       ? limitAiSource(browserResult.html, onStatus, signal)
-      : await fetchAiSource(normalizedUrl, signal, onStatus, deps);
-    const aiResult = await scrapeWithAI(normalizedUrl, pageSource, signal, deps);
+      : await fetchAiSource(normalizedUrl, signal, onStatus);
+    const aiResult = await scrapeWithAI(normalizedUrl, pageSource, signal);
     emitStatus(onStatus, signal, { phase: 'done', message: 'Recipe extracted via AI!', recipe: aiResult });
     return aiResult;
   } catch (error) {
@@ -1234,7 +1110,7 @@ export async function scrapeRecipe(
       throw createAbortError();
     }
 
-    if (error instanceof UnsafeUrlError) {
+    if (error instanceof UnsafeRedirectError) {
       emitStatus(onStatus, signal, { phase: 'error', message: error.message });
       throw error;
     }

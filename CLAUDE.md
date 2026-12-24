@@ -8,13 +8,13 @@ Parsely CLI is a terminal-based recipe scraper that extracts structured data (in
 
 ## Tech Stack
 
-- **Runtime:** Node.js (v18+)
+- **Runtime:** Node.js (v22.12+)
 - **Language:** TypeScript (ESM, `"type": "module"`)
 - **TUI Framework:** [Ink](https://github.com/vadimdemedes/ink) v5 — React renderer for the terminal
 - **React:** v18 with hooks (`useState`, `useCallback`, `useInput`, `useApp`)
 - **Browser Automation:** [Puppeteer-core](https://pptr.dev/) — headless Chrome for scraping (auto-detects system Chrome; no bundled Chromium)
 - **HTML Parsing:** [Cheerio](https://cheerio.js.org/) — jQuery-like API for extracting JSON-LD
-- **AI Fallback:** [OpenAI](https://platform.openai.com/) SDK — `gpt-4o-mini` for recipe extraction
+- **AI Fallback:** [OpenAI](https://platform.openai.com/) SDK — `gpt-6-luna` for recipe extraction (`PARSELY_OPENAI_MODEL` overrides)
 - **TypeScript Executor:** [tsx](https://github.com/privatenumber/tsx) — runs .tsx files directly
 
 ## Architecture
@@ -46,7 +46,7 @@ The state machine still drives the app, but the layout now swaps between dedicat
 1. **Puppeteer** → Launch headless Chrome → navigate → extract HTML
 2. **Cheerio** → Parse HTML → find `<script type="application/ld+json">` → locate Recipe schema
 3. **Parsing status** → Report a dedicated `parsing` phase back to the UI
-4. **OpenAI fallback** → Send normalized page content to `gpt-4o-mini` → normalize the JSON response back into the shared `Recipe` shape
+4. **OpenAI fallback** → Send normalized page content to OpenAI → normalize the JSON response back into the shared `Recipe` shape
 
 The browser path now uses a more browser-like Puppeteer configuration (`userAgent`, `accept-language`, and a small webdriver-masking shim) because some recipe sites return Cloudflare challenges to the default headless setup.
 
@@ -71,6 +71,7 @@ The browser path now uses a more browser-like Puppeteer configuration (`userAgen
 | `src/app.tsx` | Root component — theme mode, layout switching, phase orchestration |
 | `src/theme.ts` | Theme registry, theme-mode detection, symbols — single source of truth for styling |
 | `src/services/scraper.ts` | All scraping logic — Puppeteer, Cheerio, OpenAI |
+| `src/utils/browser-proxy.ts` | Loopback SOCKS5 proxy for all Chromium traffic — connects to checked public addresses only |
 | `src/utils/helpers.ts` | ISO duration parser, URL validation, env config, URL host formatting |
 | `src/utils/terminal.ts` | Terminal capability detection, render-height policy, synchronized-output, palette helpers |
 | `src/hooks/useTerminalViewport.ts` | Terminal resize tracking |
@@ -85,11 +86,12 @@ The browser path now uses a more browser-like Puppeteer configuration (`userAgen
 | `src/components/Footer.tsx` | Status line and dynamic keybind hints based on current phase |
 | `src/components/ErrorDisplay.tsx` | Error recovery panel with troubleshooting guidance |
 | `test/helpers.test.ts` | Input normalization, URL validation, and SSRF guard coverage |
-| `test/scraper.test.ts` | Schema extraction, challenge detection, SSRF redirect, and mocked integration coverage |
+| `test/browser-proxy.test.ts` | Proxy address rules, and a hostile page in real Chrome (skips without Chrome) |
+| `test/scraper.test.ts` | Schema extraction, challenge detection, SSRF redirect, AI fallback, and mocked integration coverage |
 | `test/theme.test.ts` | Theme-mode detection and toggle coverage |
 | `test/terminal.test.ts` | Terminal compatibility matrix, render height, and palette/sync helper coverage |
 | `test/cli-runtime.test.ts` | CLI runtime unit tests with mock stdout and render |
-| `test/cli-pty.test.ts` | PTY integration test for alt-screen escapes via script(1) |
+| `test/cli-pty.test.ts` | PTY integration tests for the alternate screen, Ctrl+C, and stdin without a keyboard (uses python3) |
 | `test/shortcuts.test.ts` | Keyboard shortcut coverage for ctrl chords, display quit, and theme toggle |
 | `test/text-layout.test.ts` | Text wrapping coverage for titles and numbered instruction layout |
 | `test/ui-layout.test.ts` | Responsive landing, recipe card, compact footer, and loading layout coverage |
@@ -110,10 +112,11 @@ pnpm audit                      # Audit dependency advisories
 
 ## Environment Variables
 
-- `OPENAI_API_KEY` — Required for AI fallback. Set in `.env.local` file.
+- `OPENAI_API_KEY` — Required for AI fallback. Set in the environment or `~/.config/parsely/.env`; `.env.local` in the working directory is never read.
 - `PARSELY_SYNC_OUTPUT` — Optional override for synchronized-output terminal writes (`1` forces on, `0` forces off).
 - `PARSELY_DISPLAY_PALETTE` — Optional override for terminal background palette writes (`1` forces on, `0` forces off).
 - `PARSELY_THEME` — Optional startup theme override (`light` or `dark`).
+- `PARSELY_DISABLE_BROWSER_SANDBOX` — Optional opt-in (`1`) to pass `--no-sandbox` and `--disable-setuid-sandbox` to Chromium in restricted containers. **Warning:** turns off Chromium browser isolation; leave unset on normal workstations.
 
 ## Design Decisions
 

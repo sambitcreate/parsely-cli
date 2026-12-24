@@ -1,99 +1,62 @@
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
 import { ENTER_ALT_SCREEN, EXIT_ALT_SCREEN } from '../src/cli-runtime.js';
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 const cliPath = fileURLToPath(new URL('../src/cli.tsx', import.meta.url));
 const tsxPath = fileURLToPath(new URL('../node_modules/tsx/dist/cli.mjs', import.meta.url));
 
-function shellQuote(value: string): string {
-  return `'${value.replace(/'/g, `'\\''`)}'`;
-}
+// Node cannot open a pseudo terminal. Unlike script(1), Python's does not need a real one around it.
+const RUN_IN_PTY = 'import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))';
+const skip = spawnSync('python3', ['-I', '-c', 'import pty']).status !== 0 && 'needs python3 with pty';
 
-function buildSmokeCommand(): string {
-  const cliCommand = [process.execPath, tsxPath, cliPath]
-    .map(shellQuote)
-    .join(' ');
-
-  // Trap ensures the background CLI is killed even if the parent shell is terminated.
-  // Give Ink enough time to mount in the PTY before simulating Ctrl+C as SIGINT.
-  return `trap 'kill "$pid" 2>/dev/null' EXIT; ${cliCommand} & pid=$!; sleep 4; kill -INT "$pid" 2>/dev/null || true; wait "$pid"`;
-}
-
-function buildScriptArgs(command: string): string[] {
-  if (process.platform === 'darwin') {
-    return ['-q', '/dev/null', 'sh', '-lc', command];
-  }
-
-  return ['-qfc', command, '/dev/null'];
-}
-
-function canRunScript(): boolean {
-  if (process.platform === 'win32') {
-    return false;
-  }
-
-  const probeArgs = process.platform === 'darwin'
-    ? ['-q', '/dev/null', 'sh', '-lc', 'true']
-    : ['-qfc', 'true', '/dev/null'];
-  const result = spawnSync('script', probeArgs, {
-    stdio: ['ignore', 'ignore', 'ignore'],
-  });
-
-  return result.error == null;
-}
-
-test('cli emits alt-screen escapes and exits cleanly after SIGINT inside a pseudo terminal', { timeout: 20_000 }, async (t) => {
-  if (process.stdin.isTTY !== true) {
-    t.skip('PTY smoke test requires a real parent TTY');
-    return;
-  }
-
-  if (!canRunScript()) {
-    t.skip('script(1) is unavailable in this environment');
-    return;
-  }
-
-  const child = spawn('script', buildScriptArgs(buildSmokeCommand()), {
+/** Run the CLI with a pseudo terminal as its screen and, unless redirected, its keyboard. */
+function startInTerminal(t: TestContext, args: string) {
+  const command = `exec "${process.execPath}" "${tsxPath}" "${cliPath}" ${args}`;
+  const child = spawn('python3', ['-I', '-c', RUN_IN_PTY, 'sh', '-c', command], {
     cwd: repoRoot,
-    env: {
-      ...process.env,
-      PARSELY_DISPLAY_PALETTE: '0',
-      PARSELY_SYNC_OUTPUT: '0',
-    },
-    stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, PARSELY_DISPLAY_PALETTE: '0', PARSELY_SYNC_OUTPUT: '0' },
   });
+  t.after(() => child.kill('SIGKILL'));
+
   let output = '';
-
-  child.stdout.setEncoding('utf8');
-  child.stderr.setEncoding('utf8');
-  child.stdout.on('data', (chunk: string) => {
+  let onOutput = () => {};
+  child.stdout.on('data', (chunk) => {
     output += chunk;
+    onOutput();
   });
-  child.stderr.on('data', (chunk: string) => {
-    output += chunk;
+  const exitCode = new Promise<number | null>((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', resolve);
   });
-
-  t.after(() => {
-    if (child.exitCode == null && child.signalCode == null) {
-      child.kill('SIGKILL');
-    }
-  });
-
-  const closeResult = await Promise.race([
-    new Promise<[number | null, NodeJS.Signals | null]>((resolve, reject) => {
-      child.once('error', reject);
-      child.once('close', (code, signal) => resolve([code, signal]));
+  return {
+    exitCode,
+    output: () => output,
+    press: (key: string) => child.stdin.write(key),
+    see: (text: string) => new Promise<void>((resolve) => {
+      onOutput = () => { if (output.includes(text)) resolve(); };
+      onOutput();
     }),
-    delay(12_000).then(() => {
-      throw new Error(`cli PTY smoke test timed out. Output: ${JSON.stringify(output)}`);
-    }),
-  ]);
+  };
+}
 
-  assert.deepEqual(closeResult, [0, null]);
-  assert.equal(output.includes(ENTER_ALT_SCREEN), true);
-  assert.equal(output.includes(EXIT_ALT_SCREEN), true);
+test('the UI opens in the alternate screen and Ctrl+C restores the terminal', { skip, timeout: 20_000 }, async (t) => {
+  const cli = startInTerminal(t, '');
+  await cli.see(ENTER_ALT_SCREEN);
+  // Until Ink takes over the keyboard, just after its first frame, Ctrl+C is a plain interrupt.
+  await cli.see('\u001B[?25l');
+  await delay(1000);
+  cli.press('\u0003');
+  assert.equal(await cli.exitCode, 0);
+  assert.equal(cli.output().includes(EXIT_ALT_SCREEN), true);
+});
+
+test('the UI does not open on a terminal without a keyboard', { skip, timeout: 20_000 }, async (t) => {
+  const cli = startInTerminal(t, 'no-such-recipe.txt </dev/null');
+  assert.equal(await cli.exitCode, 1);
+  assert.match(cli.output(), /Local file not found/);
+  assert.equal(cli.output().includes(ENTER_ALT_SCREEN), false);
 });

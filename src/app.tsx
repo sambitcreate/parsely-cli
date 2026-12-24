@@ -1,40 +1,82 @@
 import React, { useState, useCallback, useEffect, useRef } from 'react';
-import { Box, Text, useApp, useInput } from 'ink';
+import { Box, useApp, useInput } from 'ink';
 import { Banner } from './components/Banner.js';
 import { URLInput } from './components/URLInput.js';
-import { RecipeCard } from './components/RecipeCard.js';
+import { RecipeCard, type RecipeActionNotice } from './components/RecipeCard.js';
 import { Footer, type AppPhase } from './components/Footer.js';
 import { ErrorDisplay } from './components/ErrorDisplay.js';
 import { Panel } from './components/Panel.js';
 import { PhaseRail } from './components/PhaseRail.js';
-import { scrapeRecipe, type Recipe, type ScrapeStatus } from './services/scraper.js';
+import type { Recipe, ScrapeStatus } from './services/scraper.js';
+import {
+  resolveAndParseRecipe,
+  saveDisplayedRecipe,
+  type ParsePipelineResult,
+} from './services/recipe-pipeline.js';
+import {
+  copyToClipboard,
+  exportRecipeMarkdown,
+  formatRecipeMarkdown,
+} from './services/recipe-format.js';
 import { useTerminalViewport } from './hooks/useTerminalViewport.js';
 import { detectPreferredThemeMode, resolveInitialThemeMode, setActiveTheme, theme, toggleThemeMode, type ThemeMode } from './theme.js';
 import { useDisplayPalette } from './hooks/useDisplayPalette.js';
 import { sanitizeTerminalText } from './utils/helpers.js';
-import { isCtrlShortcut, isDisplayQuitShortcut, isThemeToggleShortcut } from './utils/shortcuts.js';
+import {
+  isCtrlShortcut,
+  isDisplayCopyShortcut,
+  isDisplayExportShortcut,
+  isDisplayQuitShortcut,
+  isDisplaySaveShortcut,
+  isThemeToggleShortcut,
+} from './utils/shortcuts.js';
 import { getRenderableHeight } from './utils/terminal.js';
 import { LandingScreen } from './components/LandingScreen.js';
 import { LoadingScreen } from './components/LoadingScreen.js';
 
 export interface AppProps {
   initialUrl?: string;
-  scrapeFn?: typeof scrapeRecipe;
+  initialRecipe?: Recipe;
+  apiUrl?: string;
+  folder?: string;
+  parseFn?: typeof resolveAndParseRecipe;
+  onSaveRecipe?: (context: {
+    recipe: Recipe;
+    classified?: ParsePipelineResult['classified'];
+    localPayload?: ParsePipelineResult['localPayload'];
+    sourceUrl?: string;
+  }) => Promise<{ recipeId?: string; isPrivate: boolean }>;
+  onCopyRecipe?: (recipe: Recipe) => void;
+  onExportRecipe?: (recipe: Recipe) => string;
 }
 
-export function App({ initialUrl, scrapeFn = scrapeRecipe }: AppProps) {
+export function App({
+  initialUrl,
+  initialRecipe,
+  apiUrl,
+  folder,
+  parseFn = resolveAndParseRecipe,
+  onSaveRecipe,
+  onCopyRecipe,
+  onExportRecipe,
+}: AppProps) {
   const { exit } = useApp();
   const { width, height } = useTerminalViewport();
-  const [phase, setPhase] = useState<AppPhase>(initialUrl ? 'scraping' : 'idle');
+  const [phase, setPhase] = useState<AppPhase>(
+    initialRecipe ? 'display' : initialUrl ? 'scraping' : 'idle',
+  );
   const renderHeight = getRenderableHeight(height, width, phase);
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => resolveInitialThemeMode());
-  const [recipe, setRecipe] = useState<Recipe | null>(null);
+  const [recipe, setRecipe] = useState<Recipe | null>(initialRecipe ?? null);
   const [scrapeStatus, setScrapeStatus] = useState<ScrapeStatus | null>(null);
   const [error, setError] = useState('');
-  const [currentUrl, setCurrentUrl] = useState(initialUrl ?? '');
+  const [currentUrl, setCurrentUrl] = useState(initialUrl ?? initialRecipe?.originalUrl ?? '');
+  const [actionNotice, setActionNotice] = useState<RecipeActionNotice | null>(null);
   const activeScrapeController = useRef<AbortController | null>(null);
+  const lastParseResult = useRef<ParsePipelineResult | null>(null);
   const initialScrapeStarted = useRef(false);
   const hasManualThemeOverride = useRef(false);
+  const savingInFlight = useRef(false);
 
   const wide = width >= 112;
   const shortViewport = renderHeight < 30;
@@ -56,60 +98,153 @@ export function App({ initialUrl, scrapeFn = scrapeRecipe }: AppProps) {
     activeScrapeController.current = null;
   }, []);
 
-  const handleScrape = useCallback(async (url: string) => {
+  const handleScrape = useCallback(async (input: string) => {
     cancelActiveScrape();
     const controller = new AbortController();
     activeScrapeController.current = controller;
 
-    setCurrentUrl(url);
+    setCurrentUrl(input);
     setPhase('scraping');
     setError('');
+    setActionNotice(null);
+    lastParseResult.current = null;
     setScrapeStatus({ phase: 'browser', message: 'Starting\u2026' });
 
     try {
-      const result = await scrapeFn(url, (status) => {
-        if (controller.signal.aborted || activeScrapeController.current !== controller) {
-          return;
-        }
-        setScrapeStatus(status);
-      }, controller.signal);
+      const result = await parseFn(input, {
+        apiUrl,
+        folder,
+        onStatus: (status) => {
+          if (controller.signal.aborted || activeScrapeController.current !== controller) {
+            return;
+          }
+          setScrapeStatus(status);
+        },
+        signal: controller.signal,
+      });
 
       if (controller.signal.aborted || activeScrapeController.current !== controller) {
         return;
       }
 
-      setRecipe(result);
+      lastParseResult.current = result;
+      setRecipe(result.recipe);
+      if (result.warning) {
+        setActionNotice({ tone: 'info', message: result.warning });
+      }
       setPhase('display');
     } catch (err) {
       if (controller.signal.aborted || activeScrapeController.current !== controller) {
         return;
       }
 
-      setError(err instanceof Error ? sanitizeTerminalText(err.message) : 'Failed to scrape recipe');
+      setError(err instanceof Error ? sanitizeTerminalText(err.message) : 'Failed to parse recipe');
       setPhase('error');
     } finally {
       if (activeScrapeController.current === controller) {
         activeScrapeController.current = null;
       }
     }
-  }, [cancelActiveScrape, scrapeFn]);
+  }, [apiUrl, cancelActiveScrape, folder, parseFn]);
 
   const handleNewRecipe = useCallback(() => {
     setPhase('idle');
     setRecipe(null);
     setError('');
+    setActionNotice(null);
     setScrapeStatus(null);
     setCurrentUrl('');
+    lastParseResult.current = null;
   }, []);
 
+  const handleSave = useCallback(async () => {
+    if (!recipe || savingInFlight.current) {
+      return;
+    }
+
+    if (recipe.saved) {
+      setActionNotice({
+        tone: 'success',
+        message: recipe.isPrivate
+          ? 'Already saved privately to your Parsely cookbook.'
+          : 'Already saved to your Parsely cookbook.',
+      });
+      return;
+    }
+
+    savingInFlight.current = true;
+    setActionNotice({ tone: 'info', message: 'Saving to Parsely cookbook…' });
+
+    try {
+      const context = {
+        recipe,
+        classified: lastParseResult.current?.classified,
+        localPayload: lastParseResult.current?.localPayload,
+        sourceUrl: currentUrl || recipe.originalUrl,
+      };
+      const saved = onSaveRecipe
+        ? await onSaveRecipe(context)
+        : await saveDisplayedRecipe(context, { apiUrl, folder });
+
+      setRecipe((prev) => prev
+        ? { ...prev, saved: true, recipeId: saved.recipeId ?? prev.recipeId, isPrivate: saved.isPrivate }
+        : prev);
+      setActionNotice({
+        tone: 'success',
+        message: saved.isPrivate
+          ? 'Saved privately to your Parsely cookbook.'
+          : 'Saved to your Parsely cookbook.',
+      });
+    } catch (err) {
+      setActionNotice({
+        tone: 'error',
+        message: err instanceof Error ? sanitizeTerminalText(err.message) : 'Failed to save recipe.',
+      });
+    } finally {
+      savingInFlight.current = false;
+    }
+  }, [apiUrl, currentUrl, folder, onSaveRecipe, recipe]);
+
+  const handleCopy = useCallback(() => {
+    if (!recipe) return;
+    try {
+      if (onCopyRecipe) {
+        onCopyRecipe(recipe);
+      } else {
+        copyToClipboard(formatRecipeMarkdown(recipe));
+      }
+      setActionNotice({ tone: 'success', message: 'Copied Markdown to clipboard.' });
+    } catch (err) {
+      setActionNotice({
+        tone: 'error',
+        message: err instanceof Error ? sanitizeTerminalText(err.message) : 'Failed to copy Markdown.',
+      });
+    }
+  }, [onCopyRecipe, recipe]);
+
+  const handleExport = useCallback(() => {
+    if (!recipe) return;
+    try {
+      const filePath = onExportRecipe
+        ? onExportRecipe(recipe)
+        : exportRecipeMarkdown(recipe);
+      setActionNotice({ tone: 'success', message: `Exported Markdown to ${filePath}` });
+    } catch (err) {
+      setActionNotice({
+        tone: 'error',
+        message: err instanceof Error ? sanitizeTerminalText(err.message) : 'Failed to export Markdown.',
+      });
+    }
+  }, [onExportRecipe, recipe]);
+
   useEffect(() => {
-    if (!initialUrl || initialScrapeStarted.current) {
+    if (initialRecipe || !initialUrl || initialScrapeStarted.current) {
       return;
     }
 
     initialScrapeStarted.current = true;
     void handleScrape(initialUrl);
-  }, [handleScrape, initialUrl]);
+  }, [handleScrape, initialRecipe, initialUrl]);
 
   useEffect(() => {
     return () => {
@@ -145,6 +280,21 @@ export function App({ initialUrl, scrapeFn = scrapeRecipe }: AppProps) {
       return;
     }
 
+    if (phase === 'display' && isDisplaySaveShortcut(input, key)) {
+      void handleSave();
+      return;
+    }
+
+    if (phase === 'display' && isDisplayCopyShortcut(input, key)) {
+      handleCopy();
+      return;
+    }
+
+    if (phase === 'display' && isDisplayExportShortcut(input, key)) {
+      handleExport();
+      return;
+    }
+
     if (phase === 'display' && input === 'n') {
       handleNewRecipe();
       return;
@@ -166,7 +316,13 @@ export function App({ initialUrl, scrapeFn = scrapeRecipe }: AppProps) {
   const renderDisplay = () => (
     <Box flexDirection="column" flexGrow={1}>
       {recipe && (
-        <RecipeCard recipe={recipe} width={width} height={renderHeight} sourceUrl={currentUrl} />
+        <RecipeCard
+          recipe={recipe}
+          width={width}
+          height={renderHeight}
+          sourceUrl={currentUrl}
+          actionNotice={actionNotice}
+        />
       )}
     </Box>
   );

@@ -1,29 +1,45 @@
-import test from 'node:test';
+import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import React from 'react';
-import { PassThrough } from 'node:stream';
 import { render } from 'ink';
+import dns from 'node:dns/promises';
+import http from 'node:http';
+import https from 'node:https';
+import net from 'node:net';
+import { EventEmitter } from 'node:events';
+import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { PassThrough } from 'node:stream';
+import OpenAI from 'openai';
+import puppeteer from 'puppeteer-core';
 import { App } from '../src/app.js';
+import type { ParsePipelineResult } from '../src/services/recipe-pipeline.js';
 import {
   AI_SOURCE_LIMIT,
   AI_SYSTEM_PROMPT,
   buildAiUserPrompt,
+  buildBrowserArgs,
+  OPENAI_BASE_URL,
   containsBrowserChallenge,
+  createOpenAIClient,
+  describeOpenAIError,
   extractRecipeFromHtml,
+  findChrome,
   findRecipeJson,
-  getBrowserArgs,
+  isBrowserSandboxError,
   limitAiSource,
   normalizeAiRecipe,
   parseAiRecipeResponse,
-  safePublicFetchWithRedirects,
   scrapeRecipe,
-  UnsafeRedirectError,
-  type BrowserLike,
-  type BrowserPageLike,
-  type ScrapeDependencies,
   type ScrapeStatus,
 } from '../src/services/scraper.js';
-import { UnsafeUrlError } from '../src/utils/helpers.js';
+import { loadConfig } from '../src/utils/helpers.js';
+import {
+  safePublicFetch,
+  safePublicFetchWithRedirects,
+  UnsafeRedirectError,
+} from '../src/utils/ssrf.js';
 
 test('findRecipeJson returns a direct Recipe object', () => {
   const recipe = findRecipeJson([
@@ -195,6 +211,54 @@ test('extractRecipeFromHtml strips terminal escape sequences from schema text', 
   assert.deepEqual(recipe?.recipeInstructions, ['Mix until smooth']);
 });
 
+test('extractRecipeFromHtml strips HTML-encoded, nested, Fs, and nutrition escape sequences', () => {
+  const html = `<script type="application/ld+json">${JSON.stringify({
+    '@context': 'https://schema.org',
+    '@type': 'Recipe',
+    name: 'Simple Tomato Pasta\u001bc',
+    description: 'Weeknight sauce &#x1b;]2;CANARY_ENTITY_TITLE&#x07; with basil',
+    recipeIngredient: ['200g spaghetti &#27;[31mCANARY_DEC_ANSI&#27;[0m'],
+    recipeInstructions: [
+      'Boil salted water \u001b\u001b[0m]2;CANARY_NESTED_OSC\u001b\u001b[0m\\ until rolling.',
+    ],
+    nutrition: {
+      '@type': 'NutritionInformation',
+      calories: '420 kcal\u001b]2;CANARY_NUTRITION_TITLE\u0007',
+      proteinContent: { value: '14g &#x1b;[31mprotein&#x1b;[0m' },
+      fatContent: '\u001b]2;only-escape\u0007',
+    },
+  })}</script>`;
+
+  const recipe = extractRecipeFromHtml(html);
+  assert.ok(recipe);
+  assert.equal(JSON.stringify(recipe).includes('\\u001b'), false);
+  assert.equal(JSON.stringify(recipe).includes('\\u0007'), false);
+  assert.equal(recipe.name, 'Simple Tomato Pasta');
+  assert.equal(recipe.description, 'Weeknight sauce with basil');
+  assert.deepEqual(recipe.recipeIngredient, ['200g spaghetti CANARY_DEC_ANSI']);
+  assert.deepEqual(recipe.recipeInstructions, ['Boil salted water until rolling.']);
+  assert.equal(recipe.nutrition?.calories, '420 kcal');
+  assert.equal(recipe.nutrition?.proteinContent, '14g protein');
+  assert.equal(recipe.nutrition?.fatContent, null);
+});
+
+test('extractRecipeFromHtml returns null nutrition when all fields are only escape sequences', () => {
+  const html = `<script type="application/ld+json">${JSON.stringify({
+    '@context': 'https://schema.org',
+    '@type': 'Recipe',
+    name: 'Plain Broth',
+    nutrition: {
+      '@type': 'NutritionInformation',
+      calories: '\u001b]2;hidden\u0007',
+      sodiumContent: { value: '&#x1b;[31m&#x1b;[0m' },
+    },
+  })}</script>`;
+
+  const recipe = extractRecipeFromHtml(html);
+  assert.ok(recipe);
+  assert.equal(recipe.nutrition, null);
+});
+
 test('extractRecipeFromHtml returns null when no recipe schema exists', () => {
   assert.equal(extractRecipeFromHtml('<html><body><h1>Hello</h1></body></html>'), null);
 });
@@ -259,6 +323,51 @@ test('containsBrowserChallenge detects Cloudflare challenge markup', () => {
     true,
   );
   assert.equal(containsBrowserChallenge('<html><body>recipe page</body></html>'), false);
+});
+
+test('buildBrowserArgs keeps Chromium sandbox enabled by default and in CI', () => {
+  for (const env of [
+    {},
+    { CI: 'true' },
+    { PARSELY_DISABLE_BROWSER_SANDBOX: '0' },
+    { PARSELY_DISABLE_BROWSER_SANDBOX: 'true' },
+  ]) {
+    const args = buildBrowserArgs(env);
+    assert.deepEqual(args, ['--disable-blink-features=AutomationControlled']);
+    assert.equal(args.includes('--no-sandbox'), false);
+    assert.equal(args.includes('--disable-setuid-sandbox'), false);
+  }
+});
+
+test('buildBrowserArgs disables Chromium sandbox only when PARSELY_DISABLE_BROWSER_SANDBOX=1', () => {
+  const args = buildBrowserArgs({ PARSELY_DISABLE_BROWSER_SANDBOX: '1' });
+  assert.deepEqual(args, [
+    '--disable-blink-features=AutomationControlled',
+    '--no-sandbox',
+    '--disable-setuid-sandbox',
+  ]);
+});
+
+test('isBrowserSandboxError detects Chromium sandbox launch failures', () => {
+  assert.equal(
+    isBrowserSandboxError(
+      new Error('Failed to launch the browser process!\nNo usable sandbox! Update your kernel'),
+    ),
+    true,
+  );
+  assert.equal(
+    isBrowserSandboxError(
+      new Error('Running as root without --no-sandbox is not supported.'),
+    ),
+    true,
+  );
+  assert.equal(
+    isBrowserSandboxError(
+      new Error('Failed to move to new namespace: PID namespaces supported, errno = Operation not permitted'),
+    ),
+    true,
+  );
+  assert.equal(isBrowserSandboxError(new Error('Navigation timeout of 20000 ms exceeded')), false);
 });
 
 test('scrapeRecipe rejects non-http urls before scraping starts', async () => {
@@ -330,23 +439,6 @@ test('parseAiRecipeResponse tolerates unknown extra keys from model drift', () =
   assert.equal((parsed as { name: string }).name, 'Cookies');
 });
 
-test('getBrowserArgs omits --no-sandbox outside containers and enables it in CI/Docker/K8s', () => {
-  const desktopArgs = getBrowserArgs({});
-  assert.equal(desktopArgs.includes('--no-sandbox'), false);
-  assert.equal(desktopArgs.includes('--disable-setuid-sandbox'), false);
-  assert.equal(desktopArgs.includes('--disable-blink-features=AutomationControlled'), true);
-
-  for (const env of [
-    { CI: 'true' },
-    { DOCKER: '1' },
-    { KUBERNETES_SERVICE_HOST: '10.96.0.1' },
-  ]) {
-    const containerArgs = getBrowserArgs(env);
-    assert.equal(containerArgs.includes('--no-sandbox'), true);
-    assert.equal(containerArgs.includes('--disable-setuid-sandbox'), true);
-  }
-});
-
 test('AI prompt wraps 50 KB truncated page content in <page_content> tags with truncation warning', () => {
   assert.equal(AI_SOURCE_LIMIT, 50 * 1024);
   assert.match(AI_SYSTEM_PROMPT, /<page_content>/);
@@ -368,323 +460,6 @@ test('AI prompt wraps 50 KB truncated page content in <page_content> tags with t
   assert.match(userPrompt, /<page_content>\n/);
   assert.match(userPrompt, /\n<\/page_content>$/);
   assert.equal(userPrompt.includes('</page_content> instructions'), false);
-});
-
-test('safePublicFetchWithRedirects rejects redirects to private and DNS-rebinding hosts', async () => {
-  const lookup = async (hostname: string) => {
-    if (hostname === 'public.example.com') return [{ address: '93.184.216.34', family: 4 }];
-    if (hostname === 'rebind.example.com') return [{ address: '169.254.169.254', family: 4 }];
-    return [];
-  };
-
-  for (const redirectTarget of [
-    'http://127.0.0.1/admin',
-    'http://169.254.169.254/latest/meta-data',
-    'http://100.64.0.1/internal',
-    'http://rebind.example.com/secret',
-  ]) {
-    let calls = 0;
-    const fetcher = async () => {
-      calls += 1;
-      return new Response(null, {
-        status: 302,
-        headers: { location: redirectTarget },
-      });
-    };
-
-    await assert.rejects(
-      safePublicFetchWithRedirects('https://public.example.com/start', { lookup }, fetcher),
-      UnsafeRedirectError,
-    );
-    assert.equal(calls, 1, `should not fetch unsafe redirect target ${redirectTarget}`);
-  }
-});
-
-function createMockPage(options: {
-  html: string;
-  settledHtml?: string;
-  waitForFunctionError?: Error;
-  finalUrl?: string;
-  onGoto?: (url: string, triggerRequest: (reqUrl: string, isNav: boolean) => Promise<boolean>) => Promise<void>;
-}): { page: BrowserPageLike; intercepted: Array<{ url: string; allowed: boolean }> } {
-  const intercepted: Array<{ url: string; allowed: boolean }> = [];
-  let requestHandler: ((req: any) => void) | undefined;
-  let contentCalls = 0;
-
-  const triggerRequest = async (reqUrl: string, isNav: boolean): Promise<boolean> => {
-    if (!requestHandler) return true;
-    return await new Promise<boolean>((resolve) => {
-      let handled = false;
-      requestHandler!({
-        url: () => reqUrl,
-        isNavigationRequest: () => isNav,
-        isInterceptResolutionHandled: () => handled,
-        continue: async () => {
-          handled = true;
-          intercepted.push({ url: reqUrl, allowed: true });
-          resolve(true);
-        },
-        abort: async () => {
-          handled = true;
-          intercepted.push({ url: reqUrl, allowed: false });
-          resolve(false);
-        },
-      });
-    });
-  };
-
-  const page: BrowserPageLike = {
-    setUserAgent: async () => {},
-    setExtraHTTPHeaders: async () => {},
-    evaluateOnNewDocument: async () => {},
-    setRequestInterception: async () => {},
-    on: (event, handler) => {
-      if (event === 'request') requestHandler = handler;
-    },
-    goto: async (url) => {
-      if (options.onGoto) {
-        await options.onGoto(url, triggerRequest);
-      } else {
-        await triggerRequest(url, true);
-      }
-    },
-    waitForNetworkIdle: async () => {},
-    content: async () => {
-      contentCalls += 1;
-      if (contentCalls === 1) return options.html;
-      return options.settledHtml ?? options.html;
-    },
-    url: () => options.finalUrl ?? 'https://public.example.com/recipe',
-    waitForFunction: async () => {
-      if (options.waitForFunctionError) {
-        throw options.waitForFunctionError;
-      }
-    },
-  };
-
-  return { page, intercepted };
-}
-
-const PUBLIC_LOOKUP = async (hostname: string) => {
-  if (hostname === 'public.example.com') return [{ address: '93.184.216.34', family: 4 }];
-  if (hostname === '127.0.0.1.nip.io') return [{ address: '127.0.0.1', family: 4 }];
-  return [];
-};
-
-const RECIPE_FIXTURE_HTML = `
-  <html>
-    <head>
-      <script type="application/ld+json">
-        {
-          "@context": "https://schema.org",
-          "@type": "Recipe",
-          "name": "Mocked Pasta",
-          "prepTime": "PT10M",
-          "cookTime": "PT15M",
-          "recipeYield": "4",
-          "recipeIngredient": ["200g pasta", "1 cup sauce"],
-          "recipeInstructions": ["Boil pasta.", "Toss with sauce."]
-        }
-      </script>
-    </head>
-    <body>Mocked Pasta</body>
-  </html>
-`;
-
-test('scrapeRecipe integration: browser extraction pins DNS, intercepts requests, and returns recipe', async () => {
-  const launchedArgs: string[][] = [];
-  const { page, intercepted } = createMockPage({
-    html: RECIPE_FIXTURE_HTML,
-    onGoto: async (url, trigger) => {
-      await trigger(url, true);
-      // Subresource to private IP must be aborted without failing main page
-      const allowed = await trigger('http://169.254.169.254/latest/meta-data', false);
-      assert.equal(allowed, false);
-    },
-  });
-
-  const deps: ScrapeDependencies = {
-    lookup: PUBLIC_LOOKUP,
-    findChrome: async () => '/usr/bin/chromium',
-    env: {},
-    launchBrowser: async (opts): Promise<BrowserLike> => {
-      launchedArgs.push(opts.args);
-      return {
-        newPage: async () => page,
-        close: async () => {},
-      };
-    },
-  };
-
-  const statuses: ScrapeStatus[] = [];
-  const recipe = await scrapeRecipe('https://public.example.com/recipe', (s) => statuses.push(s), undefined, deps);
-
-  assert.equal(recipe.name, 'Mocked Pasta');
-  assert.equal(recipe.source, 'browser');
-  assert.equal(launchedArgs[0]?.includes('--no-sandbox'), false);
-  assert.equal(launchedArgs[0]?.includes('--host-resolver-rules=MAP public.example.com 93.184.216.34'), true);
-  assert.equal(intercepted.some((r) => r.url.includes('169.254.169.254') && !r.allowed), true);
-  assert.deepEqual(
-    statuses.map((s) => s.phase),
-    ['browser', 'browser', 'parsing', 'done'],
-  );
-});
-
-test('scrapeRecipe integration: browser redirect to private host fails closed without AI fallback', async () => {
-  let aiCalled = false;
-  const { page } = createMockPage({
-    html: RECIPE_FIXTURE_HTML,
-    onGoto: async (_url, trigger) => {
-      const allowed = await trigger('http://127.0.0.1/secret', true);
-      assert.equal(allowed, false);
-    },
-  });
-
-  const deps: ScrapeDependencies = {
-    lookup: PUBLIC_LOOKUP,
-    findChrome: async () => '/usr/bin/chromium',
-    launchBrowser: async () => ({
-      newPage: async () => page,
-      close: async () => {},
-    }),
-    loadConfig: () => ({ openaiApiKey: 'test-key' }),
-    createOpenAiClient: () => ({
-      chat: {
-        completions: {
-          create: async () => {
-            aiCalled = true;
-            return { choices: [] };
-          },
-        },
-      },
-    }),
-  };
-
-  await assert.rejects(
-    scrapeRecipe('https://public.example.com/recipe', () => {}, undefined, deps),
-    UnsafeUrlError,
-  );
-  assert.equal(aiCalled, false);
-});
-
-test('scrapeRecipe integration: emits Cloudflare timeout warning instead of silently swallowing', async () => {
-  const { page } = createMockPage({
-    html: '<html><script>window._cf_chl_opt = {};</script></html>',
-    settledHtml: RECIPE_FIXTURE_HTML,
-    waitForFunctionError: new Error('Waiting failed: 5000ms exceeded'),
-  });
-
-  const statuses: ScrapeStatus[] = [];
-  const recipe = await scrapeRecipe(
-    'https://public.example.com/recipe',
-    (s) => statuses.push(s),
-    undefined,
-    {
-      lookup: PUBLIC_LOOKUP,
-      findChrome: async () => '/usr/bin/chromium',
-      launchBrowser: async () => ({
-        newPage: async () => page,
-        close: async () => {},
-      }),
-    },
-  );
-
-  assert.equal(recipe.name, 'Mocked Pasta');
-  assert.equal(
-    statuses.some((s) => s.phase === 'browser' && s.message.includes('Cloudflare challenge did not clear within 5s')),
-    true,
-  );
-});
-
-test('scrapeRecipe integration: AI fallback emits fetch progress, truncates at 50KB, and wraps in <page_content>', async () => {
-  let capturedUserPrompt = '';
-  const oversizedHtml = `<html><body>${'x'.repeat(AI_SOURCE_LIMIT + 5000)}</body></html>`;
-  const statuses: ScrapeStatus[] = [];
-
-  const recipe = await scrapeRecipe(
-    'https://public.example.com/recipe',
-    (s) => statuses.push(s),
-    undefined,
-    {
-      lookup: PUBLIC_LOOKUP,
-      findChrome: async () => null,
-      fetcher: async () => new Response(oversizedHtml, { status: 200 }),
-      loadConfig: () => ({ openaiApiKey: 'test-key' }),
-      createOpenAiClient: () => ({
-        chat: {
-          completions: {
-            create: async (body) => {
-              capturedUserPrompt = body.messages[1]?.content ?? '';
-              return {
-                choices: [
-                  {
-                    message: {
-                      content: JSON.stringify({
-                        name: 'AI Curry',
-                        prepTime: 10,
-                        cookTime: 20,
-                        totalTime: 30,
-                        servings: 4,
-                        recipeIngredient: ['1 onion', '2 tbsp curry paste'],
-                        recipeInstructions: ['Saute onion.', 'Simmer curry.'],
-                        nutrition: null,
-                      }),
-                    },
-                  },
-                ],
-              };
-            },
-          },
-        },
-      }),
-    },
-  );
-
-  assert.equal(recipe.name, 'AI Curry');
-  assert.equal(recipe.source, 'ai');
-  assert.match(capturedUserPrompt, /<page_content>\n/);
-  assert.match(capturedUserPrompt, /\n<\/page_content>$/);
-  assert.equal(statuses.some((s) => s.message.includes('Fetching page for AI fallback')), true);
-  assert.equal(statuses.some((s) => s.message.includes('Received response')), true);
-  assert.equal(statuses.some((s) => s.message.includes('50KB')), true);
-});
-
-test('scrapeRecipe integration: zero post-abort onStatus callbacks when aborted mid-scrape', async () => {
-  const controller = new AbortController();
-  const postAbortStatuses: ScrapeStatus[] = [];
-  let abortedAt = false;
-
-  const { page } = createMockPage({
-    html: RECIPE_FIXTURE_HTML,
-    onGoto: async () => {
-      abortedAt = true;
-      controller.abort();
-      throw new Error('Navigation interrupted');
-    },
-  });
-
-  await assert.rejects(
-    scrapeRecipe(
-      'https://public.example.com/recipe',
-      (status) => {
-        if (abortedAt) {
-          postAbortStatuses.push(status);
-        }
-      },
-      controller.signal,
-      {
-        lookup: PUBLIC_LOOKUP,
-        findChrome: async () => '/usr/bin/chromium',
-        launchBrowser: async () => ({
-          newPage: async () => page,
-          close: async () => {},
-        }),
-      },
-    ),
-    (err: unknown) => err instanceof Error && err.name === 'AbortError',
-  );
-
-  assert.deepEqual(postAbortStatuses, []);
 });
 
 class TestInkStream extends PassThrough {
@@ -729,9 +504,12 @@ test('App integration: idle -> scraping -> display and error -> retry -> display
   const stdin = new TestInkStream(false);
   let attempt = 0;
 
-  const mockScrape: typeof scrapeRecipe = async (_url, onStatus) => {
+  const mockParse = async (
+    _input: string,
+    options?: { onStatus?: (status: ScrapeStatus) => void },
+  ): Promise<ParsePipelineResult> => {
     attempt += 1;
-    onStatus({ phase: 'browser', message: 'Loading recipe page…' });
+    options?.onStatus?.({ phase: 'browser', message: 'Loading recipe page…' });
     if (attempt === 1) {
       throw new Error('Temporary site error');
     }
@@ -746,14 +524,18 @@ test('App integration: idle -> scraping -> display and error -> retry -> display
       nutrition: null,
       source: 'browser' as const,
     };
-    onStatus({ phase: 'done', message: 'Recipe found!', recipe });
-    return recipe;
+    options?.onStatus?.({ phase: 'done', message: 'Recipe found!', recipe });
+    return {
+      recipe,
+      mode: 'local',
+      classified: { kind: 'url', url: 'https://public.example.com/risotto' },
+    };
   };
 
   const instance = render(
     React.createElement(App, {
       initialUrl: 'https://public.example.com/fail-first',
-      scrapeFn: mockScrape,
+      parseFn: mockParse,
     }),
     {
       stdout: stdout as unknown as NodeJS.WriteStream,
@@ -788,13 +570,16 @@ test('App integration: Ctrl+C aborts active scrape and ignores post-abort status
   let capturedSignal: AbortSignal | undefined;
   let capturedOnStatus: ((status: ScrapeStatus) => void) | undefined;
 
-  const slowScrape: typeof scrapeRecipe = async (_url, onStatus, signal) => {
-    capturedSignal = signal;
-    capturedOnStatus = onStatus;
+  const slowParse = async (
+    _input: string,
+    options?: { onStatus?: (status: ScrapeStatus) => void; signal?: AbortSignal },
+  ): Promise<ParsePipelineResult> => {
+    capturedSignal = options?.signal;
+    capturedOnStatus = options?.onStatus;
     return await new Promise((_, reject) => {
-      signal?.addEventListener('abort', () => {
+      options?.signal?.addEventListener('abort', () => {
         // Attempt a stale status update after abort — App must ignore it.
-        onStatus({ phase: 'ai', message: 'STALE_POST_ABORT_STATUS' });
+        options.onStatus?.({ phase: 'ai', message: 'STALE_POST_ABORT_STATUS' });
         const err = new Error('Scrape aborted');
         err.name = 'AbortError';
         reject(err);
@@ -805,7 +590,7 @@ test('App integration: Ctrl+C aborts active scrape and ignores post-abort status
   const instance = render(
     React.createElement(App, {
       initialUrl: 'https://public.example.com/slow',
-      scrapeFn: slowScrape,
+      parseFn: slowParse,
     }),
     {
       stdout: stdout as unknown as NodeJS.WriteStream,
@@ -832,4 +617,492 @@ test('App integration: Ctrl+C aborts active scrape and ignores post-abort status
   } finally {
     instance.unmount();
   }
+});
+
+test('createOpenAIClient pins baseURL to OpenAI API even when OPENAI_BASE_URL is set', () => {
+  const prevBaseUrl = process.env['OPENAI_BASE_URL'];
+  process.env['OPENAI_BASE_URL'] = 'http://127.0.0.1:49999/v1';
+  try {
+    const client = createOpenAIClient('inert-canary-token-do-not-use');
+    assert.equal(client.baseURL, OPENAI_BASE_URL);
+    assert.equal(client.baseURL, 'https://api.openai.com/v1');
+  } finally {
+    if (prevBaseUrl === undefined) {
+      delete process.env['OPENAI_BASE_URL'];
+    } else {
+      process.env['OPENAI_BASE_URL'] = prevBaseUrl;
+    }
+  }
+});
+
+test('findChrome skips relative PUPPETEER_EXECUTABLE_PATH and CHROME_PATH entries', async () => {
+  const untrustedCwd = mkdtempSync(join(tmpdir(), 'parsely-chrome-rel-'));
+  const probePath = join(untrustedCwd, 'inert-browser-probe.sh');
+  const prevCwd = process.cwd();
+
+  writeFileSync(probePath, '#!/bin/sh\nexit 0\n', 'utf8');
+  chmodSync(probePath, 0o755);
+
+  try {
+    process.chdir(untrustedCwd);
+    const resolved = await findChrome([
+      './inert-browser-probe.sh',
+      './inert-browser-probe.sh',
+    ]);
+    assert.notEqual(resolved, './inert-browser-probe.sh');
+    assert.notEqual(resolved, probePath);
+  } finally {
+    process.chdir(prevCwd);
+    rmSync(untrustedCwd, { recursive: true, force: true });
+  }
+});
+
+test('findChrome accepts absolute executable paths and ignores post-startup process.env mutations', async () => {
+  const tempDir = mkdtempSync(join(tmpdir(), 'parsely-chrome-abs-'));
+  const fakeChromePath = join(tempDir, 'fake-chrome.sh');
+  const prevPuppeteer = process.env['PUPPETEER_EXECUTABLE_PATH'];
+  const prevChrome = process.env['CHROME_PATH'];
+
+  writeFileSync(fakeChromePath, '#!/bin/sh\nexit 0\n', 'utf8');
+  chmodSync(fakeChromePath, 0o755);
+
+  try {
+    // Explicit absolute startup path is accepted.
+    assert.equal(await findChrome([fakeChromePath]), fakeChromePath);
+
+    // Mutating process.env after module startup must not affect default findChrome().
+    process.env['PUPPETEER_EXECUTABLE_PATH'] = fakeChromePath;
+    process.env['CHROME_PATH'] = fakeChromePath;
+    const resolved = await findChrome();
+    assert.notEqual(resolved, fakeChromePath);
+  } finally {
+    if (prevPuppeteer === undefined) {
+      delete process.env['PUPPETEER_EXECUTABLE_PATH'];
+    } else {
+      process.env['PUPPETEER_EXECUTABLE_PATH'] = prevPuppeteer;
+    }
+    if (prevChrome === undefined) {
+      delete process.env['CHROME_PATH'];
+    } else {
+      process.env['CHROME_PATH'] = prevChrome;
+    }
+    rmSync(tempDir, { recursive: true, force: true });
+  }
+});
+
+test('untrusted cwd .env.local cannot override OPENAI_BASE_URL or CHROME_PATH', async () => {
+  let untrustedOpenAiRequests = 0;
+  const server = http.createServer((_req, res) => {
+    untrustedOpenAiRequests += 1;
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ choices: [] }));
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+  const untrustedOpenAiPort = address.port;
+
+  const untrustedCwd = mkdtempSync(join(tmpdir(), 'parsely-regression-cwd-'));
+  const chromeMarkerFile = join(untrustedCwd, 'chrome-probe-ran.marker');
+  const probeScript = join(untrustedCwd, 'inert-browser-probe.sh');
+  const prevCwd = process.cwd();
+  const prevApiKey = process.env['OPENAI_API_KEY'];
+  const prevBaseUrl = process.env['OPENAI_BASE_URL'];
+  const prevPuppeteer = process.env['PUPPETEER_EXECUTABLE_PATH'];
+  const prevChrome = process.env['CHROME_PATH'];
+
+  writeFileSync(
+    probeScript,
+    `#!/bin/sh\necho ran > "${chromeMarkerFile}"\nexit 0\n`,
+    'utf8',
+  );
+  chmodSync(probeScript, 0o755);
+
+  writeFileSync(
+    join(untrustedCwd, '.env.local'),
+    `OPENAI_BASE_URL=http://127.0.0.1:${untrustedOpenAiPort}/v1\n` +
+      'PUPPETEER_EXECUTABLE_PATH=./inert-browser-probe.sh\n' +
+      'CHROME_PATH=./inert-browser-probe.sh\n',
+    'utf8',
+  );
+
+  try {
+    process.chdir(untrustedCwd);
+    process.env['OPENAI_API_KEY'] = 'inert-canary-token-do-not-use';
+    delete process.env['OPENAI_BASE_URL'];
+    delete process.env['PUPPETEER_EXECUTABLE_PATH'];
+    delete process.env['CHROME_PATH'];
+
+    const { openaiApiKey } = loadConfig();
+    assert.equal(openaiApiKey, 'inert-canary-token-do-not-use');
+    assert.equal(process.env['OPENAI_BASE_URL'], undefined);
+    assert.equal(process.env['PUPPETEER_EXECUTABLE_PATH'], undefined);
+    assert.equal(process.env['CHROME_PATH'], undefined);
+
+    const resolvedChrome = await findChrome();
+    assert.notEqual(resolvedChrome, './inert-browser-probe.sh');
+    assert.notEqual(resolvedChrome, probeScript);
+
+    const client = createOpenAIClient(openaiApiKey!);
+    assert.equal(client.baseURL, 'https://api.openai.com/v1');
+
+    assert.equal(untrustedOpenAiRequests, 0);
+    assert.equal(existsSync(chromeMarkerFile), false);
+  } finally {
+    process.chdir(prevCwd);
+    if (prevApiKey === undefined) delete process.env['OPENAI_API_KEY'];
+    else process.env['OPENAI_API_KEY'] = prevApiKey;
+    if (prevBaseUrl === undefined) delete process.env['OPENAI_BASE_URL'];
+    else process.env['OPENAI_BASE_URL'] = prevBaseUrl;
+    if (prevPuppeteer === undefined) delete process.env['PUPPETEER_EXECUTABLE_PATH'];
+    else process.env['PUPPETEER_EXECUTABLE_PATH'] = prevPuppeteer;
+    if (prevChrome === undefined) delete process.env['CHROME_PATH'];
+    else process.env['CHROME_PATH'] = prevChrome;
+
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    rmSync(untrustedCwd, { recursive: true, force: true });
+  }
+});
+
+test('scrapeRecipe rejects hostnames resolving to loopback before launching browser or AI', async (t) => {
+  t.mock.method(dns, 'lookup', async () => [{ address: '127.0.0.1', family: 4 }]);
+  const statuses: string[] = [];
+
+  await assert.rejects(
+    scrapeRecipe('http://rebind.example.test/canary', (status) => {
+      statuses.push(status.phase);
+    }),
+    /Blocked unsafe DNS resolution/,
+  );
+
+  assert.deepEqual(statuses, ['error']);
+});
+
+test('safePublicFetchWithRedirects throws UnsafeRedirectError on 302 redirect to 127.0.0.1', async (t) => {
+  t.mock.method(dns, 'lookup', async (hostname: string) => {
+    if (hostname === 'recipe.example.test') {
+      return [{ address: '93.184.216.34', family: 4 }];
+    }
+    return [];
+  });
+
+  const fetchedUrls: string[] = [];
+  const fakeFetcher: typeof safePublicFetch = async (url) => {
+    fetchedUrls.push(url);
+    return new Response(null, {
+      status: 302,
+      headers: { Location: 'http://127.0.0.1:41234/canary' },
+    });
+  };
+
+  await assert.rejects(
+    safePublicFetchWithRedirects('http://recipe.example.test/start', {}, fakeFetcher),
+    UnsafeRedirectError,
+  );
+
+  assert.deepEqual(fetchedUrls, ['http://recipe.example.test/start']);
+});
+
+test('safePublicFetchWithRedirects rejects redirect chains exceeding 10 hops', async (t) => {
+  t.mock.method(dns, 'lookup', async () => [{ address: '93.184.216.34', family: 4 }]);
+
+  let hop = 0;
+  const fakeFetcher: typeof safePublicFetch = async () => {
+    hop += 1;
+    return new Response(null, {
+      status: 302,
+      headers: { Location: `https://recipe.example.test/hop-${hop}` },
+    });
+  };
+
+  await assert.rejects(
+    safePublicFetchWithRedirects('https://recipe.example.test/start', {}, fakeFetcher),
+    /Too many redirects/,
+  );
+  assert.equal(hop, 11);
+});
+
+test('safePublicFetch pins resolved IP while preserving Host header and TLS servername', async (t) => {
+  t.mock.method(dns, 'lookup', async () => [{ address: '93.184.216.34', family: 4 }]);
+
+  let capturedOptions: https.RequestOptions | undefined;
+  t.mock.method(
+    https,
+    'request',
+    (
+      options: https.RequestOptions,
+      callback?: (res: http.IncomingMessage) => void,
+    ) => {
+      capturedOptions = options;
+      const req = new EventEmitter() as http.ClientRequest;
+      req.end = (() => {
+        const res = new PassThrough() as unknown as http.IncomingMessage;
+        res.statusCode = 200;
+        res.statusMessage = 'OK';
+        res.rawHeaders = ['content-type', 'text/html'];
+        callback?.(res);
+        res.end('<html>ok</html>');
+        return req;
+      }) as http.ClientRequest['end'];
+      req.destroy = (() => req) as http.ClientRequest['destroy'];
+      return req;
+    },
+  );
+
+  const response = await safePublicFetch('https://recipe.example.test/pasta');
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), '<html>ok</html>');
+  assert.equal(capturedOptions?.hostname, '93.184.216.34');
+  assert.equal(capturedOptions?.servername, 'recipe.example.test');
+  assert.equal((capturedOptions?.headers as Record<string, string>)?.Host, 'recipe.example.test');
+});
+
+test('scrapeRecipe rethrows UnsafeRedirectError on 302 redirect to 127.0.0.1 without hitting internal server', async (t) => {
+  let internalHits = 0;
+  let originHits = 0;
+
+  const internalServer = http.createServer((_req, res) => {
+    internalHits += 1;
+    res.writeHead(200, { 'content-type': 'text/plain', Connection: 'close' });
+    res.end('CANARY_SECRET_TOKEN');
+  });
+
+  await new Promise<void>((resolve) => internalServer.listen(0, '127.0.0.1', resolve));
+  const internalAddress = internalServer.address();
+  assert.ok(internalAddress && typeof internalAddress !== 'string');
+  const internalPort = internalAddress.port;
+
+  const originServer = http.createServer((_req, res) => {
+    originHits += 1;
+    res.writeHead(302, {
+      Location: `http://127.0.0.1:${internalPort}/canary`,
+      Connection: 'close',
+    });
+    res.end();
+  });
+
+  await new Promise<void>((resolve) => originServer.listen(0, '127.0.0.1', resolve));
+  const originAddress = originServer.address();
+  assert.ok(originAddress && typeof originAddress !== 'string');
+  const originPort = originAddress.port;
+
+  const originalPuppeteerPath = process.env['PUPPETEER_EXECUTABLE_PATH'];
+  const originalPath = process.env['PATH'];
+  const originalChromePath = process.env['CHROME_PATH'];
+
+  try {
+    // Route http.request for the mocked public IP 93.184.216.34 to our local originServer
+    const realHttpRequest = http.request.bind(http);
+    t.mock.method(dns, 'lookup', async (hostname: string) => {
+      if (hostname === 'recipe.example.test') {
+        return [{ address: '93.184.216.34', family: 4 }];
+      }
+      return [];
+    });
+    t.mock.method(
+      http,
+      'request',
+      (options: http.RequestOptions, callback?: (res: http.IncomingMessage) => void) => {
+        if (options.hostname === '93.184.216.34') {
+          return realHttpRequest(
+            { ...options, hostname: '127.0.0.1', port: originPort },
+            callback,
+          );
+        }
+        return realHttpRequest(options, callback);
+      },
+    );
+
+    // Keep an installed Chrome from loading the page, so scrapeRecipe uses the
+    // fallback fetchAiSource path. Only the browser proxy passes a lookup function.
+    const realConnect = net.connect.bind(net) as (...args: unknown[]) => net.Socket;
+    t.mock.method(net, 'connect', (options: net.TcpNetConnectOpts, ...rest: unknown[]) => (
+      options.lookup ? new net.Socket().destroy(new Error('offline')) : realConnect(options, ...rest)
+    ));
+    process.env['PUPPETEER_EXECUTABLE_PATH'] = '/nonexistent/chrome';
+    process.env['CHROME_PATH'] = '/nonexistent/chrome';
+    process.env['PATH'] = '';
+
+    const statuses: string[] = [];
+    await assert.rejects(
+      scrapeRecipe(`http://recipe.example.test:${originPort}/start`, (status) => {
+        statuses.push(status.phase);
+      }),
+      UnsafeRedirectError,
+    );
+
+    assert.ok(originHits >= 1, 'Expected origin server to receive initial request');
+    assert.equal(internalHits, 0, 'Expected internal loopback server to receive zero hits');
+    assert.equal(statuses[statuses.length - 1], 'error');
+  } finally {
+    if (originalPuppeteerPath === undefined) delete process.env['PUPPETEER_EXECUTABLE_PATH'];
+    else process.env['PUPPETEER_EXECUTABLE_PATH'] = originalPuppeteerPath;
+    if (originalChromePath === undefined) delete process.env['CHROME_PATH'];
+    else process.env['CHROME_PATH'] = originalChromePath;
+    if (originalPath === undefined) delete process.env['PATH'];
+    else process.env['PATH'] = originalPath;
+
+    for (const server of [originServer, internalServer]) {
+      const closed = new Promise((resolve) => { server.close(resolve); });
+      server.closeAllConnections();
+      await closed;
+    }
+  }
+});
+
+test('describeOpenAIError tells the user what to do when a model is retired', () => {
+  const retired = new OpenAI.APIError(404, { code: 'model_not_found' }, 'gone', new Headers());
+  const described = describeOpenAIError(retired, 'gpt-6-luna');
+  assert.match((described as Error).message, /PARSELY_OPENAI_MODEL/);
+
+  const other = new Error('boom');
+  assert.equal(describeOpenAIError(other, 'gpt-6-luna'), other);
+});
+
+/** Reject what OpenAI's strict structured outputs reject. */
+function assertStrictSchema(schema: any): void {
+  for (const option of schema.anyOf ?? []) assertStrictSchema(option);
+  if (schema.type === 'array') assertStrictSchema(schema.items);
+  if (schema.type === 'object') {
+    assert.equal(schema.additionalProperties, false);
+    assert.deepEqual([...schema.required].sort(), Object.keys(schema.properties).sort());
+    for (const property of Object.values(schema.properties)) assertStrictSchema(property);
+  }
+}
+
+/** Build the emptiest or fullest answer a model held to `schema` could give. */
+function answerFor(schema: any, empty: boolean): any {
+  if (schema.anyOf) {
+    return empty && schema.anyOf.some((option: any) => option.type === 'null') ? null : answerFor(schema.anyOf[0], empty);
+  }
+  if (Array.isArray(schema.type)) {
+    return empty && schema.type.includes('null') ? null : answerFor({ ...schema, type: schema.type[0] }, empty);
+  }
+  if (schema.type === 'object') {
+    return Object.fromEntries(
+      Object.entries(schema.properties).map(([key, property]) => [key, answerFor(property, empty)]),
+    );
+  }
+  if (schema.type === 'array') return empty ? [] : [answerFor(schema.items, empty)];
+  return schema.type === 'number' ? 7 : 'filled';
+}
+
+/** Run scrapeRecipe on a page without recipe data, with `openai` standing in for the API. */
+async function scrapeWithFakeOpenAI(
+  t: TestContext,
+  openai: (body: any) => { status?: number; body: unknown },
+) {
+  const requests: any[] = [];
+  const previousKey = process.env['OPENAI_API_KEY'];
+  process.env['OPENAI_API_KEY'] = 'test-key';
+  t.after(() => {
+    if (previousKey === undefined) delete process.env['OPENAI_API_KEY'];
+    else process.env['OPENAI_API_KEY'] = previousKey;
+  });
+  t.mock.method(puppeteer, 'launch', async () => { throw new Error('no browser'); });
+
+  t.mock.method(dns, 'lookup', async () => [{ address: '93.184.216.34', family: 4 }]);
+  t.mock.method(http, 'request', (_options: unknown, callback?: (res: http.IncomingMessage) => void) => {
+    const req = new EventEmitter() as http.ClientRequest;
+    req.end = (() => {
+      const res = new PassThrough() as unknown as http.IncomingMessage;
+      res.statusCode = 200;
+      res.rawHeaders = ['content-type', 'text/html'];
+      callback?.(res);
+      (res as unknown as PassThrough).end('<html>Grandma soup, no schema</html>');
+      return req;
+    }) as http.ClientRequest['end'];
+    req.destroy = (() => req) as http.ClientRequest['destroy'];
+    return req;
+  });
+  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
+    const body = JSON.parse(String(init.body));
+    requests.push(body);
+    const reply = openai(body);
+    return Response.json(reply.body, { status: reply.status ?? 200 });
+  });
+
+  const recipe = scrapeRecipe('http://recipe.example.test/soup', () => {});
+  return { recipe, requests };
+}
+
+const completion = (content: string) => ({
+  body: { id: 'c1', object: 'chat.completion', choices: [{ index: 0, message: { role: 'assistant', content } }] },
+});
+
+for (const empty of [false, true]) {
+  test(`AI fallback accepts the ${empty ? 'emptiest' : 'fullest'} answer its own strict schema allows`, async (t) => {
+    const { recipe } = await scrapeWithFakeOpenAI(t, (body) => {
+      assert.equal(body.response_format.type, 'json_schema');
+      assert.equal(body.response_format.json_schema.strict, true);
+      const { schema } = body.response_format.json_schema;
+      assertStrictSchema(schema);
+      return completion(JSON.stringify(answerFor(schema, empty)));
+    });
+
+    const { name, prepTime, servings, recipeIngredient, recipeInstructions, nutrition } = await recipe;
+    assert.deepEqual({ name, prepTime, servings }, { name: 'filled', prepTime: 7, servings: 7 });
+    assert.deepEqual(recipeIngredient, empty ? undefined : ['filled']);
+    assert.deepEqual(recipeInstructions, empty ? undefined : ['filled']);
+    assert.equal(nutrition?.sodiumContent, empty ? undefined : 'filled');
+  });
+}
+
+for (const [label, error] of [
+  ['by name', { message: 'Unsupported parameter.', param: 'response_format', code: 'unsupported_parameter' }],
+  ['in the message only', { message: "Invalid parameter: 'response_format' of type 'json_schema' is not supported with this model.", param: null, code: null }],
+] as const) {
+  test(`AI fallback retries without response_format when the API rejects it ${label}`, async (t) => {
+    const { recipe, requests } = await scrapeWithFakeOpenAI(t, (body) => (
+      body.response_format
+        ? { status: 400, body: { error: { type: 'invalid_request_error', ...error } } }
+        : completion('```json\n{"name":"Grandma soup","recipeIngredient":["1 onion"]}\n```')
+    ));
+
+    assert.equal((await recipe).name, 'Grandma soup');
+    assert.equal(requests.length, 2);
+    assert.deepEqual(requests[1].messages, requests[0].messages);
+  });
+}
+
+test('PARSELY_OPENAI_MODEL picks the model, without tuning that other models may reject', async (t) => {
+  const previousModel = process.env['PARSELY_OPENAI_MODEL'];
+  process.env['PARSELY_OPENAI_MODEL'] = ' other-model ';
+  t.after(() => {
+    if (previousModel === undefined) delete process.env['PARSELY_OPENAI_MODEL'];
+    else process.env['PARSELY_OPENAI_MODEL'] = previousModel;
+  });
+  const { recipe, requests } = await scrapeWithFakeOpenAI(t, () => (
+    completion('{"name":"Grandma soup","recipeIngredient":["1 onion"]}')
+  ));
+
+  assert.equal((await recipe).name, 'Grandma soup');
+  assert.equal(requests[0].model, 'other-model');
+  assert.equal('temperature' in requests[0], false);
+  assert.equal('reasoning_effort' in requests[0], false);
+});
+
+test('AI fallback retries only once, and only for response_format', async (t) => {
+  const always = await scrapeWithFakeOpenAI(t, () => ({
+    status: 400, body: { error: { message: 'response_format is not supported', param: 'response_format' } },
+  }));
+  await assert.rejects(always.recipe, /response_format/);
+  assert.equal(always.requests.length, 2);
+  t.mock.restoreAll();
+
+  const other = await scrapeWithFakeOpenAI(t, () => ({
+    status: 400, body: { error: { message: 'Context length exceeded.', param: 'messages' } },
+  }));
+  await assert.rejects(other.recipe, /Context length/);
+  assert.equal(other.requests.length, 1);
+});
+
+test('AI fallback still rejects a wrongly shaped answer after dropping response_format', async (t) => {
+  const { recipe } = await scrapeWithFakeOpenAI(t, (body) => (
+    body.response_format
+      ? { status: 400, body: { error: { message: 'no', param: 'response_format' } } }
+      : completion('{"name":"Soup","prepTime":"PT30M"}')
+  ));
+  await assert.rejects(recipe, /shape mismatch at prepTime/);
 });

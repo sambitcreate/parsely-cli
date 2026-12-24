@@ -17,7 +17,7 @@ The runtime flow is:
 
 ## Stack
 
-- Node.js 18+
+- Node.js 22.12+
 - TypeScript with ESM (`"type": "module"`)
 - React 18
 - Ink v5 for terminal rendering
@@ -75,7 +75,7 @@ Primary path:
 Fallback path:
 
 1. Detect that browser/schema extraction was insufficient
-2. Call OpenAI `gpt-4o-mini`
+2. Call OpenAI (`gpt-6-luna`, or `PARSELY_OPENAI_MODEL`)
 3. Normalize the result into the shared `Recipe` shape
 
 The app is intentionally browser-first. Do not make AI the default path.
@@ -89,6 +89,7 @@ The app is intentionally browser-first. Do not make AI the default path.
 - `src/components/LandingScreen.tsx`: idle/landing view
 - `src/components/URLInput.tsx`: paste-safe single-line URL input
 - `src/components/RecipeCard.tsx`: recipe presentation
+- `src/utils/browser-proxy.ts`: proxy that keeps Chromium off the local network; every launch must use its options
 - `src/utils/helpers.ts`: URL normalization and input sanitization
 - `src/utils/shortcuts.ts`: phase-aware keyboard shortcut helpers
 - `src/utils/text-layout.ts`: wrapping helpers for titles and instructions
