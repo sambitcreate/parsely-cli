@@ -35,8 +35,10 @@ function renderCard(recipe: Recipe, width = 132, height = 60): string {
     debug: true,
     patchConsole: false,
   });
+  // Read before closing: in CI, Ink prints the frame again when it closes.
+  const view = String(stdout.read());
   app.unmount();
-  return String(stdout.read());
+  return view;
 }
 
 test('recipe view shows servings only when they are known', () => {
