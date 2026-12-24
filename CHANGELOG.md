@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - A server without link parsing is no longer reported as missing the CLI connection.
 - Recipe data wrapped in CDATA or comment markers is read.
+- The OpenAI fallback accepts answers with null fields.
 
 ## [3.0.0] - 2026-12-24
 

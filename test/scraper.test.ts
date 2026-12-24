@@ -447,6 +447,31 @@ test('parseAiRecipeResponse tolerates unknown extra keys from model drift', () =
   assert.equal((parsed as { name: string }).name, 'Cookies');
 });
 
+test('an AI answer may be null in every field', () => {
+  const recipe = normalizeAiRecipe(parseAiRecipeResponse(JSON.stringify({
+    name: 'Simple Toast',
+    description: null,
+    prepTime: null,
+    cookTime: null,
+    totalTime: null,
+    servings: null,
+    recipeIngredient: null,
+    recipeInstructions: [
+      { text: 'Toast the bread.', itemListElement: null },
+      { text: null, itemListElement: [{ text: 'Spread the butter.' }, { text: null }] },
+    ],
+    nutrition: null,
+  })));
+
+  assert.equal(recipe.description, undefined);
+  assert.equal(recipe.prepTime, 0);
+  assert.equal(recipe.recipeIngredient, undefined);
+  assert.deepEqual(recipe.recipeInstructions, [
+    { text: 'Toast the bread.' },
+    { itemListElement: [{ text: 'Spread the butter.' }] },
+  ]);
+});
+
 test('createOpenAIClient pins baseURL to OpenAI API even when OPENAI_BASE_URL is set', () => {
   const prevBaseUrl = process.env['OPENAI_BASE_URL'];
   process.env['OPENAI_BASE_URL'] = 'http://127.0.0.1:49999/v1';

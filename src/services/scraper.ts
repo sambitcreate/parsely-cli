@@ -775,32 +775,32 @@ const AI_SYSTEM_PROMPT =
 /**
  * Shape contract for the JSON returned by the AI recipe extractor.
  *
- * All fields are optional because the model may omit any of them; when it
- * does include a field, we require the correct shape so `normalizeAiRecipe`
- * can trust its input instead of silently swallowing shape drift.
+ * The model may omit any field or answer null. When it does include a field,
+ * we require the correct shape so `normalizeAiRecipe` can trust its input
+ * instead of silently swallowing shape drift.
  * Unknown keys are allowed to survive minor prompt/model changes.
  */
 export const aiRecipeSchema = z.object({
-  name: z.string().optional(),
-  description: z.string().optional(),
-  prepTime: z.number().optional(),
-  cookTime: z.number().optional(),
-  totalTime: z.number().optional(),
-  servings: z.number().optional(),
-  recipeIngredient: z.array(z.string()).optional(),
+  name: z.string().nullish(),
+  description: z.string().nullish(),
+  prepTime: z.number().nullish(),
+  cookTime: z.number().nullish(),
+  totalTime: z.number().nullish(),
+  servings: z.number().nullish(),
+  recipeIngredient: z.array(z.string()).nullish(),
   recipeInstructions: z
     .array(
       z.union([
         z.string(),
         z.object({
-          text: z.string().optional(),
+          text: z.string().nullish(),
           itemListElement: z
-            .array(z.object({ text: z.string().optional() }))
-            .optional(),
+            .array(z.object({ text: z.string().nullish() }))
+            .nullish(),
         }),
       ]),
     )
-    .optional(),
+    .nullish(),
   nutrition: z
     .object({
       calories: z.string().nullish(),
