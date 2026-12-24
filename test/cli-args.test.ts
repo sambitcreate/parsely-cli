@@ -105,3 +105,38 @@ test('parseCliArgs keeps --limit within the server page size and passes --cursor
 test('parseCliArgs rejects extra positional arguments', () => {
   assert.throws(() => parseCliArgs(['my', 'recipe.pdf']), /Quote paths/);
 });
+
+test('--help and --version win over the rest of the command line', () => {
+  assert.deepEqual(parseCliArgs(['list', '--help']), { kind: 'help' });
+  assert.deepEqual(parseCliArgs(['--help', 'extra']), { kind: 'help' });
+  assert.deepEqual(parseCliArgs(['--version', 'extra']), { kind: 'version' });
+});
+
+test('an option is never taken as the value of the option before it', () => {
+  for (const args of [
+    ['get', 'rec_1', '-o', '--json'],
+    ['get', 'rec_1', '--output', '-s'],
+    ['list', '--folder', '--favorites'],
+    ['list', '--cursor', '--'],
+    ['create', '--title', '--json'],
+    ['create', '--ingredient', '--step', 'Mix.'],
+    ['edit', 'rec_1', '--input', '--json'],
+    ['create', '--title'],
+  ]) {
+    assert.throws(() => parseCliArgs(args), /Missing value after --/, args.join(' '));
+  }
+});
+
+test('values may start with a dash when they cannot be mistaken for an option, or after =', () => {
+  const command = parseCliArgs([
+    'create', '--title=--json', '--description=-Quick-', '--ingredient', '- butter', '--step', '-', '--input', '-',
+  ]);
+  assert.ok(command.kind === 'create');
+  assert.deepEqual(command.fields, {
+    title: '--json', description: '-Quick-', ingredients: ['- butter'], instructions: ['-'],
+  });
+  assert.equal(command.input, '-');
+  assert.equal(command.json, false);
+  const list = parseCliArgs(['list', '--folder=-Archive']);
+  assert.equal(list.kind === 'list' && list.folder, '-Archive');
+});

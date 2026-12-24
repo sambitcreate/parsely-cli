@@ -1,3 +1,4 @@
+import { resolveApiBaseUrl } from '../services/credentials.js';
 import { CliError, EXIT_CODES } from './errors.js';
 
 /** Commands that change or organize the signed-in user's cookbook. */
@@ -62,8 +63,8 @@ export type CliCommand =
 
 const MAX_LIMIT = 20;
 
-function parseLimit(value: string | undefined): number {
-  const limit = /^\d+$/.test(value ?? '') ? Number(value) : 0;
+function parseLimit(value: string): number {
+  const limit = /^\d+$/.test(value) ? Number(value) : 0;
   if (limit < 1 || limit > MAX_LIMIT) {
     throw new Error(`Invalid value for --limit. Expected a number from 1 to ${MAX_LIMIT}.`);
   }
@@ -87,9 +88,8 @@ const RECIPE_FIELD_FLAGS: Record<string, { field: string; type: 'text' | 'number
   '--tag': { field: 'tags', type: 'list' },
 };
 
-function setRecipeField(fields: Record<string, unknown>, flag: string, value: string | undefined): void {
+function setRecipeField(fields: Record<string, unknown>, flag: string, value: string): void {
   const { field, type } = RECIPE_FIELD_FLAGS[flag]!;
-  if (value === undefined) throw new Error(`Missing value after ${flag}.`);
   if (type === 'text') {
     fields[field] = value;
   } else if (type === 'list') {
@@ -102,21 +102,30 @@ function setRecipeField(fields: Record<string, unknown>, flag: string, value: st
   }
 }
 
-/** Options each command uses, besides --json, --api-url, and the recipe fields. */
-const COMMAND_OPTIONS: Record<string, string[]> = {
-  login: [],
-  logout: [],
-  status: [],
-  list: ['--limit', '--cursor', '--folder', '--favorites', '--pinned', '--markdown', '--output'],
-  search: ['--limit', '--markdown', '--output'],
-  get: ['--markdown', '--output'],
-  create: ['--input', '--folder'],
-  edit: ['--input'],
-  move: ['--folder', '--no-folder'],
-  remove: ['--yes'],
-  folders: ['--yes'],
+/** Options that take a value, besides the recipe fields. An empty value is an error. */
+const VALUE_OPTIONS = ['--output', '--folder', '--limit', '--cursor', '--api-url', '--input'];
+const SWITCHES = ['--help', '--version', '--save', '--favorites', '--pinned', '--json', '--markdown', '--no-folder', '--yes'];
+const ALIASES: Record<string, string> = {
+  '-o': '--output', '-f': '--folder', '-l': '--limit', '-h': '--help', '-v': '--version', '-s': '--save',
+  '--md': '--markdown', '-y': '--yes',
 };
-const PARSE_OPTIONS = ['--save', '--folder', '--markdown', '--output'];
+
+/** Options each command uses, besides the recipe fields. */
+const COMMAND_OPTIONS: Record<string, string[]> = {
+  login: ['--api-url'],
+  logout: [],
+  status: ['--json', '--api-url'],
+  list: ['--limit', '--cursor', '--folder', '--favorites', '--pinned', '--json', '--markdown', '--output', '--api-url'],
+  search: ['--limit', '--json', '--markdown', '--output', '--api-url'],
+  get: ['--json', '--markdown', '--output', '--api-url'],
+  create: ['--input', '--folder', '--json', '--api-url'],
+  edit: ['--input', '--json', '--api-url'],
+  move: ['--folder', '--no-folder', '--json', '--api-url'],
+  remove: ['--yes', '--json', '--api-url'],
+  folders: ['--json', '--api-url'],
+};
+const FOLDER_DELETE_OPTIONS = ['--yes', '--json', '--api-url'];
+const PARSE_OPTIONS = ['--save', '--folder', '--json', '--markdown', '--output', '--api-url'];
 
 const FOLDERS_USAGE = 'Usage: parsely folders [create <name> | rename <folder> <new name> | delete <folder>]. '
   + 'Quote names that contain spaces.';
@@ -188,21 +197,8 @@ export function parseCliArgs(argv: string[]): CliCommand {
 }
 
 function parseArgs(argv: string[]): CliCommand {
-  let help = false;
-  let version = false;
-  let json = false;
-  let markdown = false;
-  let save = false;
-  let favorites = false;
-  let pinned = false;
-  let output: string | undefined;
-  let folder: string | undefined;
-  let limit: number | undefined;
-  let cursor: string | undefined;
-  let apiUrl: string | undefined;
-  let yes = false;
-  let noFolder = false;
-  let input: string | undefined;
+  const switches = new Set<string>();
+  const values: Record<string, string | undefined> = {};
   const fields: Record<string, unknown> = {};
 
   const positionals: string[] = [];
@@ -214,123 +210,48 @@ function parseArgs(argv: string[]): CliCommand {
       positionals.push(...argv.slice(i + 1));
       break;
     }
-    // `--folder="$UNSET"` must not quietly mean "no folder". Recipe fields may be empty.
-    if (/^--(output|folder|cursor|api-url|input)=$/.test(arg)) {
-      throw new Error(`Missing value after ${arg.slice(0, -1)}.`);
-    }
-    if (arg === '--help' || arg === '-h') {
-      help = true;
+    const equals = arg.startsWith('--') ? arg.indexOf('=') : -1;
+    const name = equals === -1 ? arg : arg.slice(0, equals);
+    const flag = Object.hasOwn(ALIASES, name) ? ALIASES[name]! : name;
+    const isField = Object.hasOwn(RECIPE_FIELD_FLAGS, flag);
+    if (isField || VALUE_OPTIONS.includes(flag)) {
+      const value = equals === -1 ? argv[++i] : arg.slice(equals + 1);
+      // In `-o --json` the path is missing. `--title=--json` says the dash is meant.
+      if (value !== undefined && equals === -1 && /^(--?[a-z]|--$)/i.test(value)) {
+        throw new Error(`Missing value after ${flag}. If the value starts with a dash, write ${flag}=<value>.`);
+      }
+      // `--folder="$UNSET"` must not quietly mean "no folder". Recipe fields may be empty.
+      if (value === undefined || (!isField && !value.trim())) {
+        throw new Error(`Missing value after ${flag}.`);
+      }
+      if (isField) setRecipeField(fields, flag, value);
+      else values[flag] = value;
       continue;
     }
-    if (arg === '--version' || arg === '-v') {
-      version = true;
+    if (equals === -1 && SWITCHES.includes(flag)) {
+      switches.add(flag);
       continue;
     }
-    if (arg === '--json') {
-      json = true;
-      continue;
-    }
-    if (arg === '--markdown' || arg === '--md') {
-      markdown = true;
-      continue;
-    }
-    if (arg === '--save' || arg === '-s') {
-      save = true;
-      continue;
-    }
-    if (arg === '--favorites') {
-      favorites = true;
-      continue;
-    }
-    if (arg === '--pinned') {
-      pinned = true;
-      continue;
-    }
-    if (arg === '--output' || arg === '-o') {
-      const next = argv[++i];
-      if (!next) throw new Error('Missing file path after --output.');
-      output = next;
-      continue;
-    }
-    if (arg.startsWith('--output=')) {
-      output = arg.slice('--output='.length);
-      continue;
-    }
-    if (arg === '--folder' || arg === '-f') {
-      const next = argv[++i];
-      if (!next) throw new Error('Missing folder name or ID after --folder.');
-      folder = next;
-      continue;
-    }
-    if (arg.startsWith('--folder=')) {
-      folder = arg.slice('--folder='.length);
-      continue;
-    }
-    if (arg === '--limit' || arg === '-l') {
-      limit = parseLimit(argv[++i]);
-      continue;
-    }
-    if (arg.startsWith('--limit=')) {
-      limit = parseLimit(arg.slice('--limit='.length));
-      continue;
-    }
-    if (arg === '--cursor') {
-      const next = argv[++i];
-      if (!next) throw new Error('Missing value after --cursor.');
-      cursor = next;
-      continue;
-    }
-    if (arg.startsWith('--cursor=')) {
-      cursor = arg.slice('--cursor='.length);
-      continue;
-    }
-    if (arg === '--api-url') {
-      const next = argv[++i];
-      if (!next) throw new Error('Missing URL after --api-url.');
-      apiUrl = next;
-      continue;
-    }
-    if (arg.startsWith('--api-url=')) {
-      apiUrl = arg.slice('--api-url='.length);
-      continue;
-    }
-    if (arg === '--yes' || arg === '-y') {
-      yes = true;
-      continue;
-    }
-    if (arg === '--no-folder') {
-      noFolder = true;
-      continue;
-    }
-    if (arg === '--input') {
-      const next = argv[++i];
-      if (!next) throw new Error('Missing file path or - after --input.');
-      input = next;
-      continue;
-    }
-    if (arg.startsWith('--input=')) {
-      input = arg.slice('--input='.length);
-      continue;
-    }
-    const equals = arg.indexOf('=');
-    const flag = equals === -1 ? arg : arg.slice(0, equals);
-    if (Object.hasOwn(RECIPE_FIELD_FLAGS, flag)) {
-      setRecipeField(fields, flag, equals === -1 ? argv[++i] : arg.slice(equals + 1));
-      continue;
-    }
-    if (arg === '-') {
-      positionals.push('-');
-      continue;
-    }
-    if (arg.startsWith('-')) {
+    if (arg.startsWith('-') && arg !== '-') {
       throw new Error(`Unknown option: ${arg}`);
     }
 
     positionals.push(arg);
   }
 
-  if (help) return { kind: 'help' };
-  if (version) return { kind: 'version' };
+  // As in most tools, these win over whatever else is on the line.
+  if (switches.has('--help')) return { kind: 'help' };
+  if (switches.has('--version')) return { kind: 'version' };
+
+  const {
+    '--output': output, '--folder': folder, '--cursor': cursor, '--api-url': apiUrl, '--input': input,
+  } = values;
+  const json = switches.has('--json');
+  const markdown = switches.has('--markdown');
+  const yes = switches.has('--yes');
+  const limit = values['--limit'] === undefined ? undefined : parseLimit(values['--limit']);
+  // Fail here even if the command never contacts Parsely, such as a logged-out URL parse.
+  if (apiUrl !== undefined) resolveApiBaseUrl(apiUrl, {});
 
   const [first, ...rest] = positionals;
 
@@ -339,27 +260,21 @@ function parseArgs(argv: string[]): CliCommand {
     throw new Error('Recipe fields and --input only apply to `parsely edit` and `parsely create`.');
   }
   const isCommand = first !== undefined && Object.hasOwn(COMMAND_OPTIONS, first);
-  const allowed = isCommand ? COMMAND_OPTIONS[first]! : PARSE_OPTIONS;
-  const given = {
-    '--save': save,
-    '--favorites': favorites,
-    '--pinned': pinned,
-    '--markdown': markdown,
-    '--output': output !== undefined,
-    '--folder': folder !== undefined,
-    '--no-folder': noFolder,
-    '--limit': limit !== undefined,
-    '--cursor': cursor !== undefined,
-    '--input': input !== undefined,
-    '--yes': yes,
-  };
-  for (const [option, isGiven] of Object.entries(given)) {
-    if (isGiven && !allowed.includes(option)) {
-      throw new Error(`${option} does not apply to \`parsely ${isCommand ? first : '<url|file>'}\`.`);
+  let allowed = isCommand ? COMMAND_OPTIONS[first]! : PARSE_OPTIONS;
+  let commandName = isCommand ? first : '<url|file>';
+  if (first === 'folders' && rest[0]) {
+    commandName = `folders ${rest[0]}`;
+    if (rest[0] === 'delete') allowed = FOLDER_DELETE_OPTIONS;
+  }
+  for (const option of [...Object.keys(values), ...switches]) {
+    if (!allowed.includes(option)) {
+      throw new Error(`${option} does not apply to \`parsely ${commandName}\`.`);
     }
   }
 
-  const cookbookCommand = parseCookbookCommand(first, rest, { fields, input, folder, noFolder, yes, json, apiUrl });
+  const cookbookCommand = parseCookbookCommand(first, rest, {
+    fields, input, folder, noFolder: switches.has('--no-folder'), yes, json, apiUrl,
+  });
   if (cookbookCommand) return cookbookCommand;
 
   if (first === 'login') {
@@ -386,8 +301,8 @@ function parseArgs(argv: string[]): CliCommand {
       limit,
       ...(cursor ? { cursor } : {}),
       folder,
-      favorites,
-      pinned,
+      favorites: switches.has('--favorites'),
+      pinned: switches.has('--pinned'),
       json,
       markdown,
       output,
@@ -430,11 +345,14 @@ function parseArgs(argv: string[]): CliCommand {
   if (rest.length > 0) {
     throw new Error('Expected one recipe URL or file. Quote paths that contain spaces.');
   }
+  if (first !== undefined && !first.trim()) {
+    throw new Error('The recipe URL or file is empty.');
+  }
 
   return {
     kind: 'parse',
     input: first,
-    save,
+    save: switches.has('--save'),
     folder,
     json,
     markdown,

@@ -306,6 +306,22 @@ test('bad input is explained: misuse exits 2 before any request, server limits e
     [['list', 'Dinner'], /takes options only/],
     [['status', 'extra'], /takes options only/],
     [['logout', 'extra'], /takes options only/],
+    [['login', '--json'], /--json does not apply to `parsely login`/],
+    [['logout', '--json'], /--json does not apply/],
+    [['logout', '--api-url', 'https://example.com'], /--api-url does not apply/],
+    [['folders', '--yes'], /--yes does not apply/],
+    [['folders', 'create', 'Foo', '--yes'], /--yes does not apply to `parsely folders create`/],
+    [['folders', 'rename', 'Foo', 'Bar', '--yes'], /--yes does not apply/],
+    [[''], /URL or file is empty/],
+    [['  ', '--json'], /URL or file is empty/],
+    [['--', ''], /URL or file is empty/],
+    [['get', recipeId, '--output', ' '], /Missing value after --output/],
+    [['list', '--folder', ''], /Missing value after --folder/],
+    [['login', '--api-url', 'not-a-url'], /Invalid Parsely API URL/],
+    [['status', '--api-url=http://parsely.us'], /must use https/],
+    [['list', '--api-url', 'https://user:pass@parsely.us'], /username or password/],
+    [['status', '--api-url', '   '], /Missing value after --api-url/],
+    [['https://recipe.example.test/soup', '--api-url', 'ftp://parsely.us'], /must use https/],
   ] as Array<[string[], RegExp]>) {
     const result = await cli(args);
     assert.equal(result.code, 2, `${args.join(' ')}: ${result.err}`);

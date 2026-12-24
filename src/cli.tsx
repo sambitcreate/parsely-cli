@@ -37,16 +37,19 @@ const HELP_TEXT = `
                         (recipes from files, images, PDFs, and stdin stay private to you)
     --folder, -f <ref>  With --save, \`create\`, or \`move\`: put the recipe in this folder
                         (name or ID)
-    --json              Output the recipe as JSON (bypasses TUI)
+    --json              Output JSON (bypasses TUI). Every command except \`login\` and \`logout\`
     --markdown, --md    Output formatted Markdown (bypasses TUI)
     --output, -o <path> Write JSON or Markdown output to a file (bypasses TUI)
     --limit <n>         Results per page, 1 to 20
     --cursor <c>        Next page of \`list\`, from nextCursor in its JSON output
     --yes, -y           Skip the question before \`remove\` and \`folders delete\`
                         (required when stdin is not a terminal)
-    --api-url <url>     Override Parsely API base URL (default: https://parsely.us)
-    --help, -h          Show this help message
-    --version, -v       Show CLI version
+    --api-url <url>     Override Parsely API base URL (default: https://parsely.us).
+                        Every command except \`logout\`
+    --help, -h          Show this help message and ignore other arguments
+    --version, -v       Show CLI version and ignore other arguments
+    An option a command does not use is an error. Write a value that starts with
+    a dash after an equals sign: --title=-30-
 
   RECIPE FIELDS (edit and create)
     --title, --description, --servings <n>
