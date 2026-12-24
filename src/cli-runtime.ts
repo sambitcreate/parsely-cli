@@ -1,6 +1,7 @@
 import React, { type ComponentType, type ReactElement } from 'react';
 import { render } from 'ink';
 import { App, type AppProps } from './app.js';
+import type { Recipe } from './services/scraper.js';
 import {
   createSynchronizedWriteProxy,
   resetDefaultTerminalBackground,
@@ -22,8 +23,11 @@ type InkRender = (tree: ReactElement, options: InkRenderOptions) => InkRenderIns
 
 export interface CliRuntimeDependencies {
   AppComponent?: ComponentType<AppProps>;
+  apiUrl?: string;
   createSynchronizedWriteProxy?: (stdout: NodeJS.WriteStream) => NodeJS.WriteStream;
   env?: EnvMap;
+  folder?: string;
+  initialRecipe?: Recipe;
   renderApp?: InkRender;
   resetDefaultTerminalBackground?: () => string;
   shouldUseDisplayPalette?: (env?: EnvMap) => boolean;
@@ -55,8 +59,15 @@ export async function runCli(
     stdout.write(ENTER_ALT_SCREEN);
   }
 
+  const appProps: AppProps = {
+    initialUrl,
+    ...(dependencies.initialRecipe ? { initialRecipe: dependencies.initialRecipe } : {}),
+    ...(dependencies.apiUrl ? { apiUrl: dependencies.apiUrl } : {}),
+    ...(dependencies.folder ? { folder: dependencies.folder } : {}),
+  };
+
   try {
-    const instance = renderApp(React.createElement(AppComponent, { initialUrl }), {
+    const instance = renderApp(React.createElement(AppComponent, appProps), {
       exitOnCtrlC: false,
       stdout: inkStdout,
     });
