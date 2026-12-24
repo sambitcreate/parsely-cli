@@ -20,6 +20,7 @@ interface RecipeCardProps {
   actionNotice?: RecipeActionNotice | null;
 }
 
+const MIN_COMPACT_BODY_HEIGHT = 4;
 const SECTION_MARKER = `${theme.symbols.arrow} `;
 
 function formatTimeValue(minutes: number): string {
@@ -161,31 +162,28 @@ function DetailStack({ label, value }: { label: string; value: string }) {
   );
 }
 
-function buildCompactHeaderLines(
-  recipe: Recipe,
-  sourceHost: string,
-  contentWidth: number,
-): string[] {
-  const lines: string[] = [
-    ...wrapText(recipe.name ?? 'Untitled recipe', contentWidth),
-    sourceHost,
-    '',
-    `Prep Time  ${formatTimeValue(recipe.prepTime)}`,
-    `Cook Time  ${formatTimeValue(recipe.cookTime)}`,
-    `Total Time ${formatTimeValue(recipe.totalTime)}`,
+function wrapField(label: string, value: string, width: number): string[] {
+  return wrapText(value, width, label.padEnd(11), ' '.repeat(11));
+}
+
+/** The part that stays in place while the rest scrolls. Its height is exact, so each line must already fit. */
+function buildCompactHeader(recipe: Recipe, sourceHost: string, width: number, maxLines: number) {
+  const host = wrapText(sourceHost, width);
+  const times = [
+    ...wrapField('Prep Time', formatTimeValue(recipe.prepTime), width),
+    ...wrapField('Cook Time', formatTimeValue(recipe.cookTime), width),
+    ...wrapField('Total Time', formatTimeValue(recipe.totalTime), width),
   ];
+  const blankLines = 2;
+  const titleRoom = Math.max(1, maxLines - host.length - times.length - blankLines);
+  const title = splitTitle(recipe.name ?? 'Untitled recipe', width, titleRoom);
 
-  for (const { label, value } of yieldRows(recipe)) {
-    lines.push(...wrapText(value, contentWidth, label.padEnd(11), ' '.repeat(11)));
-  }
+  return { title, host, times, height: title.length + host.length + times.length + blankLines };
+}
 
-  if (recipe.description) {
-    lines.push('');
-    lines.push(...wrapText(recipe.description, contentWidth));
-  }
-
-  lines.push('');
-  return lines;
+function buildCompactYieldLines(recipe: Recipe, contentWidth: number): string[] {
+  const lines = yieldRows(recipe).flatMap(({ label, value }) => wrapField(label, value, contentWidth));
+  return lines.length > 0 ? [...lines, ''] : [];
 }
 
 function buildCompactBodyLines(
@@ -207,7 +205,7 @@ function buildCompactBodyLines(
   lines.push('');
 
   if (ingredients.length === 0) {
-    lines.push('No ingredients were detected.');
+    lines.push(...wrapText('No ingredients were detected.', contentWidth), '');
   } else {
     for (const ingredient of ingredients) pushRow(ingredient, '□ ', '  ');
   }
@@ -217,7 +215,7 @@ function buildCompactBodyLines(
   lines.push('');
 
   if (instructions.length === 0) {
-    lines.push('No instructions were detected.');
+    lines.push(...wrapText('No instructions were detected.', contentWidth));
   } else {
     instructions.forEach((step, index) => {
       pushRow(step, `${String(index + 1).padStart(2, '0')} `, '   ');
@@ -302,20 +300,20 @@ export function RecipeCard({ recipe, width, height, sourceUrl, actionNotice }: R
   });
 
   const compactContentWidth = Math.max(12, width - 4);
-  const compactHeaderLines = buildCompactHeaderLines(recipe, sourceHost, compactContentWidth);
-  const compactBodyLines = buildCompactBodyLines(
-    sourceHost,
-    sourceLabel,
-    compactContentWidth,
-    ingredients,
-    instructions,
-    videoUrl,
-  );
-  const noticeLines = actionNotice ? 1 : 0;
-  const compactBodyHeight = Math.max(4, height - compactHeaderLines.length - 2 - noticeLines);
+  const noticeLines = actionNotice ? wrapText(actionNotice.message, compactContentWidth).length : 0;
+  const compactRoom = height - 2 - noticeLines;
+  const compactHeader = buildCompactHeader(recipe, sourceHost, Math.max(12, width - 2), compactRoom - MIN_COMPACT_BODY_HEIGHT);
+  const yieldLines = buildCompactYieldLines(recipe, compactContentWidth);
+  const descriptionLines = recipe.description ? [...wrapText(recipe.description, compactContentWidth), ''] : [];
+  const introLineCount = yieldLines.length + descriptionLines.length;
+  const compactBodyLines = [
+    ...yieldLines,
+    ...descriptionLines,
+    ...buildCompactBodyLines(sourceHost, sourceLabel, compactContentWidth, ingredients, instructions, videoUrl),
+  ];
+  const compactBodyHeight = Math.max(1, compactRoom - compactHeader.height);
   const maxScroll = Math.max(0, compactBodyLines.length - compactBodyHeight);
   const visibleBodyLines = compactBodyLines.slice(scrollOffset, scrollOffset + compactBodyHeight);
-  const compactHeaderKeys = buildOccurrenceKeys(compactHeaderLines);
   const compactBodyKeys = buildOccurrenceKeys(compactBodyLines);
 
   useEffect(() => {
@@ -347,91 +345,70 @@ export function RecipeCard({ recipe, width, height, sourceUrl, actionNotice }: R
     }
   }, { isActive: constrained });
 
-  const compactTitleLineCount = wrapText(recipe.name ?? 'Untitled recipe', compactContentWidth).length;
-  const sourceHostLineIndex = compactTitleLineCount;
-
   if (constrained) {
     return (
       <Box flexDirection="column" width="100%" height="100%" paddingX={1}>
-        <Box flexDirection="column">
-          {compactHeaderLines.map((line, index) => {
-            if (line === '') {
-              return <Text key={compactHeaderKeys[index]}> </Text>;
-            }
-
-            if (index < sourceHostLineIndex) {
-              return (
-                <Text key={compactHeaderKeys[index]} color={theme.colors.recipeText} bold wrap="wrap">
-                  {line}
-                </Text>
-              );
-            }
-
-            if (index === sourceHostLineIndex) {
-              return (
-                <Text key={compactHeaderKeys[index]} color={theme.colors.recipeSubtle}>
-                  {line}
-                </Text>
-              );
-            }
-
-            if (line.includes('Time') || /^(?:Servings|Yield) {2}/.test(line)) {
-              return (
-                <Text key={compactHeaderKeys[index]} color={theme.colors.recipeText} bold>
-                  {line}
-                </Text>
-              );
-            }
-
-            return (
-              <Text key={compactHeaderKeys[index]} color={theme.colors.recipeMuted} wrap="wrap">
-                {line}
-              </Text>
-            );
-          })}
+        <Box flexDirection="column" flexShrink={0}>
+          <Text color={theme.colors.recipeText} bold>{compactHeader.title.join('\n')}</Text>
+          <Text color={theme.colors.recipeSubtle}>{compactHeader.host.join('\n')}</Text>
+          <Box marginY={1}>
+            <Text color={theme.colors.recipeText} bold>{compactHeader.times.join('\n')}</Text>
+          </Box>
         </Box>
 
-        <Box flexDirection="column" flexGrow={1}>
-          {visibleBodyLines.map((line, index) => {
-            const bodyKey = compactBodyKeys[scrollOffset + index];
-            const trimmed = line.trim();
+        <Box flexDirection="column" flexGrow={1} overflowY="hidden">
+          <Box flexDirection="column" flexShrink={0}>
+            {visibleBodyLines.map((line, index) => {
+              const bodyKey = compactBodyKeys[scrollOffset + index];
+              const trimmed = line.trim();
 
-            if (!trimmed) {
-              return <Text key={bodyKey}> </Text>;
-            }
+              if (!trimmed) {
+                return <Text key={bodyKey}> </Text>;
+              }
 
-            const heading = trimmed === 'Ingredients' || trimmed === 'Instructions' || line.startsWith(SECTION_MARKER);
-            const rule = trimmed === buildRule(compactContentWidth, compactContentWidth);
+              const lineIndex = scrollOffset + index;
+              if (lineIndex < introLineCount) {
+                const isYield = lineIndex < yieldLines.length;
+                return (
+                  <Text key={bodyKey} color={isYield ? theme.colors.recipeText : theme.colors.recipeMuted} bold={isYield}>
+                    {line}
+                  </Text>
+                );
+              }
 
-            return (
-              <Text
-                key={bodyKey}
-                color={
-                  heading
-                    ? theme.colors.recipeBorder
-                    : rule
-                      ? theme.colors.recipeSoft
-                      : line.startsWith('□ ') || /^\d{2}\s/u.test(line)
-                        ? theme.colors.recipeText
-                        : theme.colors.recipeSubtle
-                }
-                bold={heading || line.startsWith('□ ') || /^\d{2}\s/u.test(line)}
-              >
-                {line}
-              </Text>
-            );
-          })}
+              const heading = trimmed === 'Ingredients' || trimmed === 'Instructions' || line.startsWith(SECTION_MARKER);
+              const rule = trimmed === buildRule(compactContentWidth, compactContentWidth);
+
+              return (
+                <Text
+                  key={bodyKey}
+                  color={
+                    heading
+                      ? theme.colors.recipeBorder
+                      : rule
+                        ? theme.colors.recipeSoft
+                        : line.startsWith('□ ') || /^\d{2}\s/u.test(line)
+                          ? theme.colors.recipeText
+                          : theme.colors.recipeSubtle
+                  }
+                  bold={heading || line.startsWith('□ ') || /^\d{2}\s/u.test(line)}
+                >
+                  {line}
+                </Text>
+              );
+            })}
+          </Box>
         </Box>
 
         {actionNotice && (
-          <Box>
+          <Box flexShrink={0}>
             <Text color={getNoticeColor(actionNotice.tone)} bold>
               {actionNotice.message}
             </Text>
           </Box>
         )}
 
-        <Box justifyContent="space-between">
+        <Box justifyContent="space-between" flexShrink={0}>
           <Text color={theme.colors.recipeMuted}>
             {buildCompactFooter(width, scrollOffset, maxScroll)}
           </Text>

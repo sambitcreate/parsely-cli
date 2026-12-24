@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A server without link parsing is no longer reported as missing the CLI connection.
 - Recipe data wrapped in CDATA or comment markers is read.
 - The OpenAI fallback accepts answers with null fields.
+- On small terminals, a long description no longer overwrites the recipe title and times. It scrolls with the ingredients and steps.
 - Unknown servings stay unknown instead of becoming 4 (`null` in JSON), and are left out of the recipe view. Pan sizes such as "one 9-inch tart" are no longer read as servings, and fractions such as 2.5 are kept.
 - On a page with several recipe blocks, the one the page is about is used, not an empty copy of it.
 

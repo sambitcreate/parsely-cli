@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PassThrough } from 'node:stream';
-import { render } from 'ink';
+import { Box, render } from 'ink';
 import { createElement } from 'react';
 import { getLandingLayout } from '../src/components/LandingScreen.js';
 import {
@@ -28,7 +28,8 @@ const baseRecipe: Recipe = {
 function renderCard(recipe: Recipe, width = 132, height = 60): string {
   const stdout = Object.assign(new PassThrough(), { columns: width, rows: height });
   const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode() {}, ref() {}, unref() {} });
-  const app = render(createElement(RecipeCard, { recipe, width, height }), {
+  const card = createElement(RecipeCard, { recipe, width, height, sourceUrl: 'https://www.example.com/cake' });
+  const app = render(createElement(Box, { width, height, flexDirection: 'column' }, card), {
     stdout: stdout as unknown as NodeJS.WriteStream,
     stdin: stdin as unknown as NodeJS.ReadStream,
     debug: true,
@@ -63,6 +64,37 @@ test('recipe view shows the yield in words and the video', () => {
       /Servings[^]*20[^]*Yield[^]*2 pies/,
     );
   }
+});
+
+test('long yield and description never overwrite the title on a small terminal', () => {
+  const recipe: Recipe = {
+    ...baseRecipe,
+    name: 'Chocolate Cake',
+    prepTime: 20,
+    cookTime: 35,
+    totalTime: 95,
+    servings: 16,
+    yieldText: 'one 9" x 13" sheet cake, two 9" round layers, three 8" round layers, or 2 dozen cupcakes',
+    description: 'This cake is wonderfully moist and rich, and it goes together in one bowl. '.repeat(4),
+  };
+  for (const [width, height] of [[24, 23], [40, 23], [80, 14]] as const) {
+    const lines = renderCard(recipe, width, height).split('\n').map((line) => line.trim());
+    assert.deepEqual(lines.slice(0, 8), [
+      'Chocolate Cake',
+      'example.com',
+      '',
+      'Prep Time  20 min',
+      'Cook Time  35 min',
+      'Total Time 1h 35m',
+      '',
+      'Servings   16',
+    ]);
+    assert.match(lines[8]!, /^Yield {6}one/);
+    assert.match(lines.at(-1)!, /^1\/\d+/);
+  }
+
+  const longTitle = renderCard({ ...recipe, name: 'Very '.repeat(60) }, 24, 23);
+  assert.match(longTitle, /…\s+example\.com\s+Prep Time {2}20 min[^]*Servings/);
 });
 
 test('both recipe layouts show sections above their rows', () => {
