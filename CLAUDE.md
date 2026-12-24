@@ -89,7 +89,7 @@ The browser path now uses a more browser-like Puppeteer configuration (`userAgen
 | `test/theme.test.ts` | Theme-mode detection and toggle coverage |
 | `test/terminal.test.ts` | Terminal compatibility matrix and palette/sync helper coverage |
 | `test/cli-runtime.test.ts` | CLI runtime unit tests with mock stdout and render |
-| `test/cli-pty.test.ts` | PTY integration test for alt-screen escapes via script(1) |
+| `test/cli-pty.test.ts` | PTY integration tests for the alternate screen, Ctrl+C, and stdin without a keyboard (uses python3) |
 | `test/shortcuts.test.ts` | Keyboard shortcut coverage for ctrl chords, display quit, and theme toggle |
 | `test/text-layout.test.ts` | Text wrapping coverage for titles and numbered instruction layout |
 
