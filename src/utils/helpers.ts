@@ -1,11 +1,13 @@
-import { config } from 'dotenv';
-import { resolve } from 'path';
+import { parse as parseDotenv } from 'dotenv';
 import dns from 'node:dns/promises';
+import { existsSync, readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { isAbsolute, join, resolve } from 'node:path';
 import net from 'node:net';
 
 const ANSI_ESCAPE_PATTERN =
-  /\u001B(?:\][^\u0007\u001B]*(?:\u0007|\u001B\\)|\[[0-?]*[ -/]*[@-~]|[@-Z\\-_])/g;
-const CONTROL_CHAR_PATTERN = /[\u0000-\u0008\u000B-\u001A\u001C-\u001F\u007F-\u009F]/g;
+  /\u001B(?:\][^\u0007\u001B\u009C]*(?:\u0007|\u001B\\|\u009C)|[PX^_][^\u001B\u009C]*(?:\u001B\\|\u009C)|\[[0-?]*[ -/]*[@-~]|[ -/]+[0-~]|[0-?@-OQ-WY-Z\\`-~])|\u009D[^\u0007\u001B\u009C]*(?:\u0007|\u001B\\|\u009C)|[\u0090\u0098\u009E\u009F][^\u001B\u009C]*(?:\u001B\\|\u009C)|\u009B[0-?]*[ -/]*[@-~]/g;
+const CONTROL_CHAR_PATTERN = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g;
 
 /**
  * Convert an ISO 8601 duration string (e.g. "PT1H30M") to total minutes.
@@ -38,20 +40,66 @@ export function formatMinutes(mins: number): string {
   return m > 0 ? `${h}h ${m}m` : `${h}h`;
 }
 
+function resolveUserConfigPath(): string {
+  const xdgConfigHome = process.env['XDG_CONFIG_HOME']?.trim();
+  const baseDir =
+    xdgConfigHome && isAbsolute(xdgConfigHome)
+      ? xdgConfigHome
+      : join(homedir(), '.config');
+
+  return join(baseDir, 'parsely', '.env');
+}
+
 /**
- * Load environment configuration from .env.local.
+ * Load allowlisted OpenAI configuration without mutating process.env.
+ * Checks process.env.OPENAI_API_KEY first, then falls back to reading only
+ * OPENAI_API_KEY from $XDG_CONFIG_HOME/parsely/.env or ~/.config/parsely/.env.
  */
 export function loadConfig(): { openaiApiKey?: string } {
-  config({ path: resolve(process.cwd(), '.env.local') });
+  const envApiKey = process.env['OPENAI_API_KEY'];
+  if (envApiKey) {
+    return {
+      openaiApiKey: envApiKey,
+    };
+  }
+
+  let raw: string;
+  try {
+    raw = readFileSync(resolveUserConfigPath(), 'utf8');
+  } catch {
+    return {
+      openaiApiKey: undefined,
+    };
+  }
+
+  const parsed = parseDotenv(raw);
   return {
-    openaiApiKey: process.env['OPENAI_API_KEY'],
+    openaiApiKey: parsed['OPENAI_API_KEY'] || undefined,
   };
 }
 
 export function sanitizeTerminalText(input: string): string {
-  return input
-    .replace(ANSI_ESCAPE_PATTERN, '')
-    .replace(CONTROL_CHAR_PATTERN, '');
+  let sanitized = input;
+  let previous: string;
+
+  do {
+    previous = sanitized;
+    sanitized = sanitized.replace(ANSI_ESCAPE_PATTERN, '');
+  } while (sanitized !== previous);
+
+  return sanitized.replace(CONTROL_CHAR_PATTERN, '');
+}
+
+/** Apply `sanitizeTerminalText` to every string in a parsed JSON value. */
+export function sanitizeJsonStrings<T>(value: T): T {
+  if (typeof value === 'string') return sanitizeTerminalText(value) as T;
+  if (Array.isArray(value)) return value.map((item) => sanitizeJsonStrings(item)) as T;
+  if (value && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [key, sanitizeJsonStrings(item)]),
+    ) as T;
+  }
+  return value;
 }
 
 export function sanitizeSingleLineInput(input: string): string {
@@ -66,6 +114,21 @@ export function normalizeRecipeUrl(input: string): string | null {
     return null;
   }
 
+  // Never coerce relative/absolute filesystem paths or existing local files to https://.
+  if (
+    trimmed.startsWith('./')
+    || trimmed.startsWith('../')
+    || trimmed.startsWith('/')
+    || trimmed.startsWith('~/')
+    || /^[A-Za-z]:[\\/]/.test(trimmed)
+  ) {
+    return null;
+  }
+
+  if (!/^https?:\/\//i.test(trimmed) && existsSync(resolve(process.cwd(), trimmed))) {
+    return null;
+  }
+
   const url = /^https?:\/\//.test(trimmed) ? trimmed : `https://${trimmed}`;
   return isValidUrl(url) ? url : null;
 }
@@ -76,7 +139,7 @@ export function getUrlHost(url?: string): string {
   try {
     return new URL(url).host.replace(/^www\./, '');
   } catch {
-    return url;
+    return sanitizeTerminalText(url);
   }
 }
 
@@ -324,8 +387,10 @@ export function isValidUrl(url: string): boolean {
     if (isPrivateIPv4(host)) return false;
   } else if (ipVersion === 6) {
     if (isPrivateIPv6(host)) return false;
-  } else if (/^[\d.:a-fA-F[\]]+$/.test(host) && host.includes('.')) {
-    // Reject malformed IP-like literals (e.g. octal or out-of-range quads).
+  } else if (host.includes(':') || /(^|\.)(\d+|0x[\da-f]*)$/.test(host)) {
+    // A name whose last label is a number (decimal, octal, or hex) is an IPv4
+    // literal to some resolvers, and no top-level domain is one. `new URL`
+    // turns most of these into plain quads, but not all, such as `0x7f.1..`.
     return false;
   }
 
