@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.0.0] - 2026-12-24
+
+### Breaking
+- Node.js 22.12 or later is required.
+- `.env.local` in the working directory is no longer read. Set `OPENAI_API_KEY` in the environment or in `~/.config/parsely/.env`.
+- Output is Markdown instead of the terminal UI when stdin or stdout is not a terminal.
+- Unknown options, options a command does not use, extra arguments, and empty values are errors.
+- Chromium runs with its sandbox on. In a container that cannot support it, set `PARSELY_DISABLE_BROWSER_SANDBOX=1`.
+
+### Added
+- `login`, `logout`, and `status` for a Parsely API key, stored in the system keychain or a private file.
+- `list`, `search`, and `get` for your Parsely cookbook.
+- `create`, `edit`, `move`, `remove`, and `folders` (list, create, rename, delete) to manage it. `remove` and `folders delete` ask first, or need `--yes` when stdin is not a terminal.
+- `revision` in `get --json`, which `edit` uses to avoid overwriting newer changes.
+- Distinct exit codes for invalid usage (2), login and access (3), not found (4), and conflicts (5).
+- Parsing of photos, PDFs, text, Markdown, HTML, and stdin with a Parsely account.
+- `--json`, `--markdown`, `--output`, `--save`, and `--folder`.
+- Save, copy, and export shortcuts in the recipe view.
+- `PARSELY_OPENAI_MODEL` to choose the OpenAI fallback model.
+- A CI workflow.
+
+### Changed
+- The OpenAI fallback uses `gpt-6-luna`. The previous model stops working on 14 January 2027, so versions before 3.0.0 lose AI fallback on that date.
+- The OpenAI fallback asks for structured output, and retries once without it for models that do not support it.
+
+### Security
+- Recipe pages cannot reach private or local addresses, including through redirects, popups, WebSockets, WebRTC, or names that change address. Chromium's traffic goes through a proxy inside Parsely, so system proxy settings no longer apply to it.
+- Terminal escape sequences are removed from recipe text.
+- `OPENAI_BASE_URL` can no longer redirect the OpenAI key to another host.
+- Updated dependencies with known advisories.
+
 ## [2.4.0] - 2026-03-31
 
 ### Added

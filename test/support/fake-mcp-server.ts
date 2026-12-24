@@ -1,0 +1,316 @@
+import assert from 'node:assert/strict';
+import http from 'node:http';
+import { z } from 'zod';
+
+/**
+ * A small in-memory Parsely cookbook behind the real MCP tool input schemas.
+ * It keeps state, hides write tools from read-only keys, and words protocol
+ * errors the way the MCP SDK does, so tests can check what a command changed.
+ */
+
+const id = z.string().min(1).max(256);
+const folderName = z.string().min(1).max(100);
+const lines = (maxLength: number) => z.array(z.string().trim().min(1).max(maxLength));
+const servings = z.number().min(0.1).max(10_000);
+const minutes = z.number().int().min(0).max(43_200);
+
+const READ_TOOLS = {
+  parsely_connection_status: z.strictObject({}),
+  parsely_get_recipe: z.strictObject({ recipeId: id }),
+  parsely_list_folders: z.strictObject({
+    limit: z.number().int().min(1).max(100).optional(),
+    cursor: z.string().min(1).max(1024).optional(),
+  }),
+};
+
+const WRITE_TOOLS = {
+  parsely_create_recipe: z.strictObject({
+    title: z.string().trim().min(1).max(200),
+    description: z.string().trim().max(5000).optional(),
+    servings: servings.optional(),
+    prepTimeMinutes: minutes.optional(),
+    cookTimeMinutes: minutes.optional(),
+    totalTimeMinutes: minutes.optional(),
+    ingredients: lines(500).min(1).max(200),
+    instructions: lines(2000).min(1).max(100),
+    tags: lines(60).max(25).optional(),
+    sourceNotes: z.string().trim().max(2000).optional(),
+    folderId: id.optional(),
+  }),
+  parsely_edit_recipe: z.strictObject({
+    recipeId: id,
+    title: z.string().trim().min(1).max(200).optional(),
+    description: z.string().max(5000).optional(),
+    notes: z.string().max(5000).optional(),
+    personalNotes: z.string().max(5000).optional(),
+    servings: servings.optional(),
+    ingredients: lines(500).max(200).optional(),
+    instructions: lines(2000).max(100).optional(),
+    resetToOriginal: z.boolean().optional(),
+    expectedRevision: z.string().min(1).max(64).optional(),
+  }).refine(
+    ({ recipeId: _id, expectedRevision: _revision, resetToOriginal, ...edits }) =>
+      resetToOriginal === true || Object.values(edits).some((value) => value !== undefined),
+    { message: 'At least one edit is required' },
+  ),
+  parsely_update_recipe: z.strictObject({
+    recipeId: id,
+    isFavorite: z.boolean().optional(),
+    isPinned: z.boolean().optional(),
+    folderId: id.nullable().optional(),
+    selectedServings: servings.nullable().optional(),
+    checkedIngredientIds: z.array(z.string().min(1).max(64)).max(200).optional(),
+    checkedInstructionIds: z.array(z.string().min(1).max(64)).max(100).optional(),
+    cookModeStepIndex: z.number().int().min(0).max(1000).nullable().optional(),
+  }).refine(
+    ({ recipeId: _id, ...updates }) => Object.values(updates).some((value) => value !== undefined),
+    { message: 'At least one update field is required' },
+  ),
+  parsely_remove_recipe: z.strictObject({ recipeId: id }),
+  parsely_create_folder: z.strictObject({ name: folderName }),
+  parsely_rename_folder: z.strictObject({ folderId: id, name: folderName }),
+  parsely_delete_folder: z.strictObject({ folderId: id }),
+};
+
+export const TOOL_INPUT_SCHEMAS = { ...READ_TOOLS, ...WRITE_TOOLS };
+type ToolName = keyof typeof TOOL_INPUT_SCHEMAS;
+
+export interface StoredRecipe {
+  recipeId: string;
+  title: string;
+  description: string | null;
+  notes: string | null;
+  personalNotes: string | null;
+  servings: number | null;
+  prepTimeMinutes: number | null;
+  cookTimeMinutes: number | null;
+  totalTimeMinutes: number | null;
+  ingredients: string[];
+  instructions: string[];
+  tags: string[];
+  folderId: string | null;
+  version: number;
+}
+
+class ToolFailure extends Error {
+  constructor(readonly code: string, message: string) {
+    super(message);
+  }
+}
+
+const invalid = () => new ToolFailure('invalid_request', 'The cookbook tool input is invalid.');
+const missing = () => new ToolFailure('not_found', 'The requested cookbook resource was not found.');
+
+export async function startFakeMcpServer(options: {
+  apiKey: string;
+  access?: 'cookbook-read' | 'cookbook-read-write';
+  /** Tools this server version does not have yet. */
+  without?: ToolName[];
+}) {
+  const access = options.access ?? 'cookbook-read-write';
+  const recipes = new Map<string, StoredRecipe>();
+  const folders = new Map<string, string>();
+  const calls: string[] = [];
+  let nextId = 1;
+
+  const revision = (recipe: StoredRecipe) => `rev-${recipe.recipeId}-${recipe.version}`;
+  const findRecipe = (recipeId: string) => {
+    if (!recipeId.startsWith('rec_')) throw invalid();
+    const recipe = recipes.get(recipeId);
+    if (!recipe) throw missing();
+    return recipe;
+  };
+  const findFolder = (folderId: string) => {
+    const name = folders.get(folderId);
+    if (name === undefined) throw missing();
+    return { folderId, name, createdAt: 1 };
+  };
+  const checkedFolderName = (raw: string) => {
+    const name = raw.normalize('NFKC').trim();
+    if (!name || name === 'All Recipes' || name === 'Saved' || /\p{C}/u.test(name)) throw invalid();
+    return name;
+  };
+  const detail = ({ version: _version, ingredients, instructions, ...recipe }: StoredRecipe) => ({
+    ...recipe,
+    imageUrl: null,
+    isFavorite: false,
+    isPinned: false,
+    selectedServings: null,
+    createdAt: 1,
+    updatedAt: 1,
+    sourceUrl: null,
+    ingredients: ingredients.map((text, index) => ({ id: `ing-${index + 1}`, text, checked: false })),
+    instructions: instructions.map((text, index) => ({ id: `step-${index + 1}`, step: index + 1, text })),
+    checkedInstructionIds: [],
+    cookModeStepIndex: null,
+    nutrition: null,
+    difficulty: null,
+    truncated: false,
+    revision: revision(recipes.get(recipe.recipeId)!),
+  });
+
+  const addRecipe = (fields: Partial<StoredRecipe> & Pick<StoredRecipe, 'title'>): StoredRecipe => {
+    const recipe: StoredRecipe = {
+      recipeId: `rec_${nextId++}`,
+      description: null,
+      notes: null,
+      personalNotes: null,
+      servings: null,
+      prepTimeMinutes: null,
+      cookTimeMinutes: null,
+      totalTimeMinutes: null,
+      ingredients: ['1 onion'],
+      instructions: ['Chop.'],
+      tags: [],
+      folderId: null,
+      version: 1,
+      ...fields,
+    };
+    recipes.set(recipe.recipeId, recipe);
+    return recipe;
+  };
+  const addFolder = (name: string): string => {
+    const folderId = `fol_${nextId++}`;
+    folders.set(folderId, name);
+    return folderId;
+  };
+
+  const tools: { [T in Exclude<ToolName, 'parsely_connection_status'>]: (input: z.infer<(typeof TOOL_INPUT_SCHEMAS)[T]>) => object } = {
+    parsely_get_recipe: ({ recipeId }) => ({ recipe: detail(findRecipe(recipeId)) }),
+    // Two per page, so callers that ignore `nextCursor` miss folders.
+    parsely_list_folders: ({ cursor }) => {
+      const start = Number(cursor ?? 0);
+      const all = [...folders.keys()].map(findFolder);
+      const hasMore = start + 2 < all.length;
+      return { folders: all.slice(start, start + 2), nextCursor: hasMore ? String(start + 2) : null, hasMore };
+    },
+    parsely_create_recipe: ({ sourceNotes, folderId, ...fields }) => {
+      if (folderId !== undefined) findFolder(folderId);
+      return {
+        recipe: detail(addRecipe({ ...fields, notes: sourceNotes ?? null, folderId: folderId ?? null })),
+        isPrivate: true,
+      };
+    },
+    parsely_edit_recipe: ({ recipeId, expectedRevision, resetToOriginal, ...edits }) => {
+      if ((edits.ingredients || edits.instructions || resetToOriginal) && expectedRevision === undefined) {
+        throw new ToolFailure('invalid_request', 'Send expectedRevision from parsely_get_recipe when replacing ingredients or steps, or resetting.');
+      }
+      const recipe = findRecipe(recipeId);
+      const next = { ...recipe, ...edits };
+      const changed = JSON.stringify(next) !== JSON.stringify(recipe);
+      if (changed && expectedRevision !== undefined && expectedRevision !== revision(recipe)) {
+        throw new ToolFailure('conflict', 'The recipe changed since you last read it. Call parsely_get_recipe again and redo the edit.');
+      }
+      if (changed) recipes.set(recipeId, { ...next, version: recipe.version + 1 });
+      return { recipe: detail(recipes.get(recipeId)!), changed };
+    },
+    parsely_update_recipe: ({ recipeId, folderId }) => {
+      const recipe = findRecipe(recipeId);
+      if (folderId) findFolder(folderId);
+      const changed = folderId !== undefined && folderId !== recipe.folderId;
+      if (changed) recipe.folderId = folderId;
+      return {
+        recipeId,
+        folderId: recipe.folderId,
+        isFavorite: false,
+        isPinned: false,
+        selectedServings: null,
+        checkedIngredientIds: [],
+        checkedInstructionIds: [],
+        cookModeStepIndex: null,
+        changed,
+      };
+    },
+    parsely_remove_recipe: ({ recipeId }) => {
+      const { title } = findRecipe(recipeId);
+      recipes.delete(recipeId);
+      return { recipeId, title, removed: true };
+    },
+    parsely_create_folder: ({ name: rawName }) => {
+      const name = checkedFolderName(rawName);
+      const existing = [...folders].find(([, other]) => other === name)?.[0];
+      return { folder: findFolder(existing ?? addFolder(name)), created: existing === undefined };
+    },
+    parsely_rename_folder: ({ folderId, name: rawName }) => {
+      const name = checkedFolderName(rawName);
+      const folder = findFolder(folderId);
+      if (folder.name !== name && [...folders.values()].includes(name)) {
+        throw new ToolFailure('conflict', 'Another folder already has that name.');
+      }
+      folders.set(folderId, name);
+      return { folder: findFolder(folderId), changed: folder.name !== name };
+    },
+    parsely_delete_folder: ({ folderId }) => {
+      const { name } = findFolder(folderId);
+      folders.delete(folderId);
+      for (const recipe of recipes.values()) {
+        if (recipe.folderId === folderId) recipe.folderId = null;
+      }
+      return { folderId, name, deleted: true };
+    },
+  };
+
+  const callTool = (name: string, args: unknown) => {
+    const protocolError = (message: string) => ({
+      content: [{ type: 'text', text: `MCP error -32602: ${message}` }],
+      isError: true,
+    });
+    const available = access === 'cookbook-read-write' ? TOOL_INPUT_SCHEMAS : READ_TOOLS;
+    if (!Object.hasOwn(available, name) || options.without?.includes(name as ToolName)) {
+      return protocolError(`Tool ${name} not found`);
+    }
+    const input = TOOL_INPUT_SCHEMAS[name as ToolName].safeParse(args ?? {});
+    if (!input.success) {
+      const problems = input.error.issues.map((issue) => (
+        issue.path.length > 0 ? `${issue.message} at ${issue.path.join('.')}` : issue.message
+      ));
+      return protocolError(`Input validation error: Invalid arguments for tool ${name}: ${problems.join('\n')}`);
+    }
+    calls.push(name);
+    if (name === 'parsely_connection_status') {
+      const status = { authenticated: true, credential: 'api_key', access };
+      return { content: [{ type: 'text', text: 'Parsely authenticated this API key.' }], structuredContent: status };
+    }
+    let result: object;
+    let failed = false;
+    try {
+      const run = tools[name as keyof typeof tools] as (value: unknown) => object;
+      result = { ok: true, data: { tool: name, contentTrust: 'untrusted', ...run(input.data) } };
+    } catch (error) {
+      if (!(error instanceof ToolFailure)) throw error;
+      failed = true;
+      result = { ok: false, error: { code: error.code, message: error.message } };
+    }
+    return {
+      ...(failed ? { isError: true } : {}),
+      content: [{ type: 'text', text: JSON.stringify(result) }],
+      structuredContent: result,
+    };
+  };
+
+  const server = http.createServer(async (req, res) => {
+    const chunks: Buffer[] = [];
+    for await (const chunk of req) chunks.push(chunk as Buffer);
+    const send = (status: number, body: unknown) => {
+      res.writeHead(status, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify(body));
+    };
+    if (req.headers.authorization !== `Bearer ${options.apiKey}`) return send(401, { error: 'invalid_token' });
+    const { id: rpcId, method, params } = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (req.url !== '/mcp' || method !== 'tools/call') return send(404, { error: 'not_found' });
+    return send(200, { jsonrpc: '2.0', id: rpcId, result: callTool(params.name, params.arguments) });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const address = server.address();
+  assert.ok(address && typeof address === 'object');
+
+  return {
+    baseUrl: `http://127.0.0.1:${address.port}`,
+    recipes,
+    folders,
+    calls,
+    addRecipe,
+    addFolder,
+    close: () => new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections(); }),
+  };
+}
