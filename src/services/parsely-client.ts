@@ -258,7 +258,8 @@ export class ParselyClient {
     }
 
     if (!body || typeof body !== 'object') {
-      throw new ParselyApiError('Invalid response from Parsely MCP server.', response.status);
+      // Like a bad gateway: the server may have acted, but its answer is lost.
+      throw new ParselyApiError('Parsely sent an answer that could not be read.', 502);
     }
 
     if (body.error && typeof body.error === 'object') {
@@ -496,9 +497,20 @@ export class ParselyClient {
 
   async createRecipe(input: CreateRecipeInput): Promise<{ recipe: CookbookRecipeDetail }> {
     try {
-      return await this.callWriteTool('parsely_create_recipe', { ...input }, INVALID_RECIPE_INPUT);
+      const result = await this.callWriteTool<{ recipe: CookbookRecipeDetail }>(
+        'parsely_create_recipe',
+        { ...input },
+        INVALID_RECIPE_INPUT,
+      );
+      if (!result.recipe?.recipeId) {
+        throw new ParselyApiError('Parsely sent an answer that could not be read.', 502);
+      }
+      return result;
     } catch (error) {
-      if (error instanceof ParselyApiError && (error.code === 'network' || error.status >= 500)) {
+      if (
+        error instanceof ParselyApiError
+        && (error.code === 'network' || error.code === 'service_unavailable' || error.status >= 500)
+      ) {
         // Creating twice makes two recipes, and the first request may have landed.
         throw new ParselyApiError(
           `${error.message} Check \`parsely list\` before you retry, in case the recipe was already created.`,

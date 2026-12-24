@@ -333,6 +333,19 @@ test('create warns about duplicates when the recipe may have been saved without 
     create(async () => new Response('<h1>Gateway Timeout</h1>', { status: 504 })),
     /HTTP 504\)\. Check `parsely list` before you retry/,
   );
+  // The request succeeded, but the answer is cut short, not JSON, or has no recipe in it.
+  const answer = (result: unknown) => JSON.stringify({ jsonrpc: '2.0', id: 1, result });
+  for (const body of [
+    '',
+    '{"jsonrpc":"2.0","id":1,"resu',
+    '<h1>OK</h1>',
+    '{}',
+    answer({ content: [{ type: 'text', text: 'Saved!' }] }),
+    answer({ structuredContent: { ok: true, data: {} } }),
+    answer({ structuredContent: { ok: false, error: { code: 'service_unavailable', message: 'Unavailable.' } } }),
+  ]) {
+    await assert.rejects(create(async () => new Response(body, { status: 200 })), warning, body);
+  }
   // A refused request created nothing, so there is nothing to check.
   await assert.rejects(
     create(async () => Response.json({ error: 'rate_limited' }, { status: 429 })),
