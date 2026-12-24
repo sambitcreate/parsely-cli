@@ -7,6 +7,7 @@ import path from 'node:path';
 import { PassThrough, Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { runCliCommand } from '../src/cli-commands.js';
+import { saveCredentials } from '../src/services/credentials.js';
 import { parseCliArgs } from '../src/utils/cli-args.js';
 import { exitCodeForError } from '../src/utils/errors.js';
 import { startFakeMcpServer } from './support/fake-mcp-server.js';
@@ -246,10 +247,34 @@ test('a read-only key, a rejected key, and no key are told apart from an older s
   assert.equal(loggedOut.code, 3);
   assert.match(loggedOut.err, /Not logged in/);
 
+  const malformed = await readOnly.cli(['folders'], { apiKey: 'not-a-key' });
+  assert.equal(malformed.code, 3);
+  assert.match(malformed.err, /Invalid Parsely API key format/);
+
   const older = await setup(t, { without: ['parsely_create_recipe'] });
   const unsupported = await older.cli(['create', '--title', 'T', '--ingredient', 'i', '--step', 's']);
   assert.equal(unsupported.code, 1);
   assert.match(unsupported.err, /does not support this command yet/);
+});
+
+test('a stored key is refused for another server as an access problem, without a request', async (t) => {
+  const { server, cli, configDir } = await setup(t);
+  saveCredentials(API_KEY, 'https://parsely.example.test', { configDir, keychainBackend: null, env: {} });
+
+  for (const args of [['folders'], ['status'], ['https://recipe.example.test/soup', '--save']]) {
+    const refused = await cli(args, { apiKey: null });
+    assert.equal(refused.code, 3, args.join(' '));
+    assert.match(refused.err, /belongs to https:\/\/parsely\.example\.test and was not sent/);
+  }
+  assert.deepEqual(server.calls, []);
+});
+
+test('login refuses a malformed key as an access problem and stores nothing', async (t) => {
+  const { cli, configDir } = await setup(t);
+  const refused = await cli(['login'], { stdin: 'not-a-key\n', apiKey: null });
+  assert.equal(refused.code, 3);
+  assert.match(refused.err, /Invalid Parsely API key format/);
+  assert.deepEqual(fs.readdirSync(configDir), []);
 });
 
 test('bad input is explained: misuse exits 2 before any request, server limits exit 1', async (t) => {

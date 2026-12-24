@@ -1,6 +1,7 @@
 import { createRequire } from 'node:module';
 import { DEFAULT_PARSELY_API_URL, isValidParselyApiKey } from './credentials.js';
 import type { CreateRecipeInput, EditRecipeInput } from '../cookbook-commands.js';
+import { CliError, EXIT_CODES, ParselyApiError } from '../utils/errors.js';
 import { sanitizeJsonStrings, sanitizeTerminalText } from '../utils/helpers.js';
 
 const { version: CLI_VERSION } = createRequire(import.meta.url)('../../package.json') as { version: string };
@@ -129,17 +130,6 @@ export interface CloudParseResult {
   warning?: string;
 }
 
-export class ParselyApiError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-    readonly code?: string,
-  ) {
-    super(sanitizeTerminalText(message));
-    this.name = 'ParselyApiError';
-  }
-}
-
 export interface ParselyClientOptions {
   apiKey: string;
   baseUrl?: string;
@@ -184,7 +174,10 @@ export class ParselyClient {
   constructor(options: ParselyClientOptions) {
     this.apiKey = options.apiKey.trim();
     if (!isValidParselyApiKey(this.apiKey)) {
-      throw new Error('Invalid Parsely API key format. Expected a key starting with "parsely_mcp_v1_".');
+      throw new CliError(
+        'Invalid Parsely API key format. Expected a key starting with "parsely_mcp_v1_".',
+        EXIT_CODES.auth,
+      );
     }
     this.baseUrl = (options.baseUrl ?? DEFAULT_PARSELY_API_URL).replace(/\/+$/, '');
     this.fetchImpl = options.fetchImpl ?? fetch;

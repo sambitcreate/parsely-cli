@@ -4,7 +4,6 @@ import type { Readable, Writable } from 'node:stream';
 import {
   DEFAULT_PARSELY_API_URL,
   clearCredentials,
-  isValidParselyApiKey,
   loadCredentials,
   maskApiKey,
   resolveApiBaseUrl,
@@ -163,9 +162,6 @@ export async function runCliCommand(
 
     if (!rawKey) {
       throw new Error('No API key provided.');
-    }
-    if (!isValidParselyApiKey(rawKey)) {
-      throw new Error('Invalid Parsely API key format. Expected a key starting with "parsely_mcp_v1_".');
     }
 
     const client = new ParselyClient({

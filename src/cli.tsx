@@ -71,7 +71,7 @@ const HELP_TEXT = `
     0  Success
     1  Error, cancelled, \`status\` while logged out, or recipe not saved (--save)
     2  Invalid command or options, or --yes is needed
-    3  Not logged in, key rejected, or key is read-only
+    3  Not logged in, or the key is malformed, rejected, read-only, or for another server
     4  Recipe or folder not found
     5  Conflict: the recipe changed since you read it, or the folder name is taken
     Results go to stdout; messages and errors go to stderr.

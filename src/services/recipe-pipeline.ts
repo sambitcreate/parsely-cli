@@ -5,7 +5,6 @@ import {
   type CredentialStoreOptions,
 } from './credentials.js';
 import {
-  ParselyApiError,
   ParselyClient,
   type MultimodalParsePayload,
 } from './parsely-client.js';
@@ -16,7 +15,7 @@ import {
   type Recipe,
   type ScrapeStatus,
 } from './scraper.js';
-import { CliError, EXIT_CODES } from '../utils/errors.js';
+import { CliError, EXIT_CODES, ParselyApiError } from '../utils/errors.js';
 import {
   classifyRecipeInput,
   readLocalInputPayload,

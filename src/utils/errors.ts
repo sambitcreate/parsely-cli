@@ -1,4 +1,4 @@
-import { ParselyApiError } from '../services/parsely-client.js';
+import { sanitizeTerminalText } from './helpers.js';
 
 /** Exit codes scripts can rely on. Documented in --help and the README. */
 export const EXIT_CODES = {
@@ -13,6 +13,17 @@ export class CliError extends Error {
   constructor(message: string, readonly exitCode: number) {
     super(message);
     this.name = 'CliError';
+  }
+}
+
+export class ParselyApiError extends Error {
+  constructor(
+    message: string,
+    readonly status: number,
+    readonly code?: string,
+  ) {
+    super(sanitizeTerminalText(message));
+    this.name = 'ParselyApiError';
   }
 }
 

@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { CliError, EXIT_CODES } from '../utils/errors.js';
 
 export const PARSELY_API_KEY_PREFIX = 'parsely_mcp_v1_';
 const PARSELY_API_KEY_PATTERN = /^parsely_mcp_v1_([A-Za-z0-9_-]{16})_([A-Za-z0-9_-]{43})$/;
@@ -86,9 +87,10 @@ export function resolveCredentialBaseUrl(
   if (creds.source !== 'env') {
     const loginUrl = resolveApiBaseUrl(creds.apiUrl, {});
     if (new URL(baseUrl).origin !== new URL(loginUrl).origin) {
-      throw new Error(
+      throw new CliError(
         `Your stored key belongs to ${new URL(loginUrl).origin} and was not sent to ${new URL(baseUrl).origin}. `
         + 'Run `parsely login --api-url <url>` for that server, or set PARSELY_API_KEY.',
+        EXIT_CODES.auth,
       );
     }
   }
