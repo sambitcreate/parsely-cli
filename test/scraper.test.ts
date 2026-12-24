@@ -420,6 +420,44 @@ const wprmGroup = (name: string, ...items: string[]) => `
 const wprmCard = (...groups: string[]) => `<div class="wprm-recipe-container">
   <div class="wprm-recipe-ingredients-container"><h3 class="wprm-recipe-header">Ingredients</h3>${groups.join('')}</div></div>`;
 
+test('extractRecipeFromHtml keeps the yield in words and the video of the recipe', () => {
+  const extract = (fields: object, ...graph: object[]) => {
+    const script = JSON.stringify({ '@graph': [{ '@type': 'Recipe', name: 'Muffins', ...fields }, ...graph] });
+    return extractRecipeFromHtml(`<script type="application/ld+json">${script}</script>`, 'https://example.com/muffins');
+  };
+  const yieldOf = (recipeYield: unknown) => extract({ recipeYield })?.yieldText;
+
+  assert.equal(yieldOf(['12', '12 muffins']), '12 muffins');
+  assert.equal(yieldOf('one 9-inch tart'), 'one 9-inch tart');
+  assert.equal(yieldOf(['one 9-inch tart', '8 servings']), '8 servings');
+  assert.equal(yieldOf({ '@type': 'QuantitativeValue', value: 6, unitText: 'jars' }), '6 jars');
+  assert.equal(yieldOf(['4']), undefined);
+  assert.equal(yieldOf('1200 x 800'), undefined);
+
+  const video = {
+    '@type': 'VideoObject',
+    '@id': 'https://example.com/#video',
+    name: 'How to make muffins',
+    thumbnailUrl: ['https://example.com/thumb.jpg'],
+    contentUrl: 'http://192.168.1.2/muffins.mp4',
+    embedUrl: 'https://www.youtube.com/embed/abc123?feature=oembed',
+    duration: 'PT2M',
+  };
+  const expected = {
+    name: 'How to make muffins',
+    description: null,
+    url: null,
+    contentUrl: null,
+    embedUrl: 'https://www.youtube.com/embed/abc123?feature=oembed',
+    thumbnailUrl: 'https://example.com/thumb.jpg',
+    duration: 'PT2M',
+    uploadDate: null,
+  };
+  assert.deepEqual(extract({ video: [video] })?.video, expected);
+  assert.deepEqual(extract({ video: { '@id': video['@id'] } }, video)?.video, expected);
+  assert.equal(extract({}, video)?.video, undefined);
+});
+
 test('ingredient sections attach only when every row of the page list matches', () => {
   const recipeIngredient = ['1/2 cup butter (softened)', '2 eggs', '1 cup sugar'];
   const sectionsOf = (body: string) => {

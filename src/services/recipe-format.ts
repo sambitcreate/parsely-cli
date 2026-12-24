@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import type { Recipe, NutritionInfo } from './scraper.js';
+import { parseServings, type Recipe, type NutritionInfo } from './scraper.js';
 import type {
   CookbookRecipeDetail,
   CookbookRecipeSummary,
@@ -142,6 +142,22 @@ export function instructionRows(recipe: Recipe): RecipeRow[] {
   return withHeadings(steps);
 }
 
+/** Servings and yield. Servings are left out when the yield in words already says them. */
+export function yieldRows(recipe: Recipe): Array<{ label: 'Servings' | 'Yield'; value: string }> {
+  const { servings, yieldText } = recipe;
+  return [
+    ...(servings > 0 && !(yieldText && parseServings(yieldText) === servings)
+      ? [{ label: 'Servings' as const, value: String(servings) }]
+      : []),
+    ...(yieldText ? [{ label: 'Yield' as const, value: yieldText }] : []),
+  ];
+}
+
+/** Where to watch the recipe video, preferring the video itself over a player. */
+export function recipeVideoUrl(recipe: Recipe): string | undefined {
+  return recipe.video?.contentUrl || recipe.video?.url || recipe.video?.embedUrl || undefined;
+}
+
 export function formatRecipeJson(recipe: Recipe): string {
   const canonical = {
     id: recipe.id ?? recipe.recipeId ?? null,
@@ -206,17 +222,15 @@ export function formatRecipeMarkdown(recipe: Recipe): string {
   if (recipe.prepTime > 0) meta.push(`- **Prep:** ${formatMinutes(recipe.prepTime)}`);
   if (recipe.cookTime > 0) meta.push(`- **Cook:** ${formatMinutes(recipe.cookTime)}`);
   if (recipe.totalTime > 0) meta.push(`- **Total:** ${formatMinutes(recipe.totalTime)}`);
-  if (recipe.yieldText) {
-    meta.push(`- **Yield:** ${recipe.yieldText}`);
-  } else if (recipe.servings > 0) {
-    meta.push(`- **Servings:** ${recipe.servings}`);
-  }
+  for (const { label, value } of yieldRows(recipe)) meta.push(`- **${label}:** ${value}`);
   if (recipe.tags && recipe.tags.length > 0) {
     meta.push(`- **Tags:** ${recipe.tags.join(', ')}`);
   }
   if (recipe.originalUrl) {
     meta.push(`- **Source:** ${recipe.originalUrl}`);
   }
+  const videoUrl = recipeVideoUrl(recipe);
+  if (videoUrl) meta.push(`- **Video:** ${videoUrl}`);
   if (meta.length > 0) {
     lines.push(...meta, '');
   }

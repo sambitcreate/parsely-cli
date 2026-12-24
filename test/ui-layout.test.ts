@@ -40,7 +40,29 @@ function renderCard(recipe: Recipe, width = 132, height = 60): string {
 
 test('recipe view shows servings only when they are known', () => {
   assert.match(renderCard({ ...baseRecipe, servings: 2.5 }), /Servings[^]*2\.5/);
-  assert.doesNotMatch(renderCard({ ...baseRecipe, servings: 0, source: 'cloud' }), /Servings/);
+  assert.match(renderCard({ ...baseRecipe, servings: 2.5 }, 80, 40), /Servings +2\.5/);
+  for (const width of [80, 132]) {
+    assert.doesNotMatch(renderCard({ ...baseRecipe, servings: 0, source: 'cloud' }, width), /Servings|Yield/);
+  }
+});
+
+test('recipe view shows the yield in words and the video', () => {
+  const recipe: Recipe = {
+    ...baseRecipe,
+    servings: 12,
+    yieldText: '12 muffins',
+    video: { contentUrl: null, embedUrl: 'https://example.com/v/1' },
+  };
+  for (const width of [80, 132]) {
+    const view = renderCard(recipe, width);
+    assert.match(view, /Yield[^]*12 muffins/);
+    assert.match(view, /Video[^]*https:\/\/example\.com\/v\/1/);
+    assert.doesNotMatch(view, /Servings/);
+    assert.match(
+      renderCard({ ...recipe, servings: 20, yieldText: '2 pies' }, width),
+      /Servings[^]*20[^]*Yield[^]*2 pies/,
+    );
+  }
 });
 
 test('both recipe layouts show sections above their rows', () => {

@@ -149,6 +149,7 @@ type JsonLdNode = Record<string, unknown>;
 function collectJsonLd(scripts: string[]): { recipes: JsonLdNode[]; nodesById: Map<string, JsonLdNode> } {
   const recipes: JsonLdNode[] = [];
   const nodesById = new Map<string, JsonLdNode>();
+  const sizesById = new Map<string, number>();
 
   for (const raw of scripts) {
     let data: unknown;
@@ -179,10 +180,12 @@ function collectJsonLd(scripts: string[]): { recipes: JsonLdNode[]; nodesById: M
         recipes.push(obj);
       }
 
-      // A node with nothing but an `@id` is a reference, not the node itself.
+      // References repeat the `@id` with little else, so keep the largest node.
       const id = obj['@id'];
-      if (typeof id === 'string' && Object.keys(obj).length > 1 && !nodesById.has(id)) {
+      const size = Object.keys(obj).length;
+      if (typeof id === 'string' && size > (sizesById.get(id) ?? 0)) {
         nodesById.set(id, obj);
+        sizesById.set(id, size);
       }
 
       if (obj['@graph']) {
@@ -257,6 +260,22 @@ function findPageTitles($: cheerio.CheerioAPI): string[] {
   ];
 }
 
+function toPublicUrl(value: unknown, pageUrl?: string): string | undefined {
+  if (typeof value !== 'string' || !value.trim()) return undefined;
+  try {
+    const { href } = new URL(value.trim(), pageUrl);
+    return isValidUrl(href) ? href : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Follow an `@id` reference to the node it names. */
+function resolveNode(value: unknown, nodesById: Map<string, JsonLdNode>): unknown {
+  const id = isRecord(value) ? value['@id'] : undefined;
+  return (typeof id === 'string' && nodesById.get(id)) || value;
+}
+
 /** Find the first public image address in a schema.org `image` value. */
 function findImageUrl(
   value: unknown,
@@ -264,16 +283,36 @@ function findImageUrl(
   pageUrl?: string,
 ): string | undefined {
   for (const item of toList(value)) {
-    const node = isRecord(item) && typeof item['@id'] === 'string' ? nodesById.get(item['@id']) ?? item : item;
+    const node = resolveNode(item, nodesById);
     const [address] = toList(isRecord(node) ? node.url ?? node.contentUrl : node);
-    if (typeof address !== 'string' || !address.trim()) continue;
+    const url = toPublicUrl(address, pageUrl);
+    if (url) return url;
+  }
 
-    try {
-      const { href } = new URL(address.trim(), pageUrl);
-      if (isValidUrl(href)) return href;
-    } catch {
-      // Not an address. Try the next image.
-    }
+  return undefined;
+}
+
+/** Find the first video with a public address in a schema.org `video` value. */
+function findVideo(
+  value: unknown,
+  nodesById: Map<string, JsonLdNode>,
+  pageUrl?: string,
+): RecipeVideoMetadata | undefined {
+  for (const item of toList(value)) {
+    const node = resolveNode(item, nodesById);
+    if (!isRecord(node)) continue;
+
+    const video: RecipeVideoMetadata = {
+      name: normalizeText(node.name) ?? null,
+      description: normalizeText(node.description) ?? null,
+      url: toPublicUrl(node.url, pageUrl) ?? null,
+      contentUrl: toPublicUrl(node.contentUrl, pageUrl) ?? null,
+      embedUrl: toPublicUrl(node.embedUrl, pageUrl) ?? null,
+      thumbnailUrl: findImageUrl(node.thumbnailUrl, nodesById, pageUrl) ?? null,
+      duration: normalizeText(node.duration) ?? null,
+      uploadDate: normalizeText(node.uploadDate) ?? null,
+    };
+    if (video.contentUrl || video.url || video.embedUrl) return video;
   }
 
   return undefined;
@@ -379,14 +418,14 @@ function parseDurationPart(value: string, pattern: RegExp): number {
 
 const NUMBER = String.raw`(?<![\d.])\d{1,5}(?:\.\d{1,3})?(?:\s?[¼½¾⅓⅔⅛]|\s\d/\d)?`;
 const SIZE_UNIT = String.raw`(?:\s?["″”]|-?in\b|[\s-]?(?:inch(?:es)?|cm|mm|px|pixels?|kg|g|grams?|ml|oz|ounces?|lbs?|pounds?)\b)`;
-const DIMENSIONS = `${NUMBER}${SIZE_UNIT}?-?(?:\\s?(?:[x×]|by)\\s?${NUMBER}${SIZE_UNIT}?)+`;
+const DIMENSIONS = new RegExp(`${NUMBER}${SIZE_UNIT}?-?(?:\\s?(?:[x×]|by)\\s?${NUMBER}${SIZE_UNIT}?)+`, 'giu');
 const SIZES = new RegExp(
-  `${DIMENSIONS}|${NUMBER}(?:-?\\s?(?:[-–]|to|or)\\s?${NUMBER})?${SIZE_UNIT}`,
+  `${DIMENSIONS.source}|${NUMBER}(?:-?\\s?(?:[-–]|to|or)\\s?${NUMBER})?${SIZE_UNIT}`,
   'giu',
 );
 
 /** Read how many a recipe makes. Returns 0 when it does not say. */
-function parseServings(value: unknown): number {
+export function parseServings(value: unknown): number {
   if (Array.isArray(value)) {
     return value.reduce<number>((found, item) => found || parseServings(item), 0);
   }
@@ -396,6 +435,16 @@ function parseServings(value: unknown): number {
   // "one 9-inch tart" and "1200 x 800" are sizes, not counts.
   const count = Number(text.replace(SIZES, ' ').match(/(?<![\d.-])\d+(?:\.\d+)?/)?.[0]);
   return Number.isFinite(count) ? count : 0;
+}
+
+/** The yield in words, such as "12 muffins". A bare number is only `servings`. */
+function findYieldText(value: unknown): string | undefined {
+  const texts = toList(value)
+    .map((item) => normalizeText(
+      isRecord(item) ? [item.value ?? item.minValue, item.unitText].filter(Boolean).join(' ') : item,
+    ))
+    .filter((text) => text && /\p{L}/u.test(text.replace(DIMENSIONS, '')));
+  return texts.find((text) => parseServings(text) > 0) ?? texts[0];
 }
 
 function normalizeNutrition(value: unknown): NutritionInfo | null {
@@ -428,6 +477,10 @@ function normalizeNutrition(value: unknown): NutritionInfo | null {
   return hasAny ? info : null;
 }
 
+function recipeYield(recipe: Record<string, unknown>): unknown {
+  return recipe.recipeYield ?? recipe.yield ?? recipe.servings;
+}
+
 function normalizeRecipePayload(
   recipe: Record<string, unknown>,
   source: Recipe['source'],
@@ -448,7 +501,7 @@ function normalizeRecipePayload(
     prepTime,
     cookTime,
     totalTime,
-    servings: parseServings(recipe.recipeYield ?? recipe.yield ?? recipe.servings),
+    servings: parseServings(recipeYield(recipe)),
     recipeIngredient: recipeIngredient.length > 0 ? recipeIngredient : undefined,
     recipeInstructions: normalizeInstructions(recipe.recipeInstructions),
     nutrition: normalizeNutrition(recipe.nutrition),
@@ -591,6 +644,8 @@ export function extractRecipeFromHtml(html: string, pageUrl?: string): Recipe | 
 
   return {
     ...normalized,
+    yieldText: findYieldText(recipeYield(recipe)),
+    video: findVideo(recipe.video, nodesById, pageUrl),
     ingredientRowSections,
     ingredientSections: sectionNames(ingredientRowSections ?? []),
     instructionSections: sectionNames(

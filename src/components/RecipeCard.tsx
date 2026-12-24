@@ -4,7 +4,7 @@ import BigText from 'ink-big-text';
 import { theme } from '../theme.js';
 import { buildOccurrenceKeys, formatMinutes, getUrlHost } from '../utils/helpers.js';
 import { wrapText } from '../utils/text-layout.js';
-import { ingredientRows, instructionRows, type RecipeRow } from '../services/recipe-format.js';
+import { ingredientRows, instructionRows, recipeVideoUrl, yieldRows, type RecipeRow } from '../services/recipe-format.js';
 import type { Recipe } from '../services/scraper.js';
 
 export interface RecipeActionNotice {
@@ -95,7 +95,10 @@ export function shouldUseCompactRecipeLayout({
   const nutritionLines = recipe.nutrition
     ? Object.values(recipe.nutrition).filter(Boolean).length * 2 + 3
     : 0;
-  const sidebarLines = wide ? Math.max(0, 11 + nutritionLines) : 11 + nutritionLines;
+  const videoUrl = recipeVideoUrl(recipe);
+  const videoLines = videoUrl ? wrapText(videoUrl, wide ? 26 : width - 8).length + 5 : 0;
+  const secondYieldLines = yieldRows(recipe).length > 1 ? 6 : 0;
+  const sidebarLines = 11 + nutritionLines + videoLines + secondYieldLines;
   const contentLines = Math.max(
     estimateWrappedLines(ingredients, Math.max(12, ingredientWidth), '□ ', '  ')
       + countHeadingLines(ingredientRows(recipe), Math.max(12, ingredientWidth)),
@@ -172,6 +175,10 @@ function buildCompactHeaderLines(
     `Total Time ${formatTimeValue(recipe.totalTime)}`,
   ];
 
+  for (const { label, value } of yieldRows(recipe)) {
+    lines.push(...wrapText(value, contentWidth, label.padEnd(11), ' '.repeat(11)));
+  }
+
   if (recipe.description) {
     lines.push('');
     lines.push(...wrapText(recipe.description, contentWidth));
@@ -187,6 +194,7 @@ function buildCompactBodyLines(
   contentWidth: number,
   ingredients: RecipeRow[],
   instructions: RecipeRow[],
+  videoUrl?: string,
 ): string[] {
   const lines: string[] = [];
   const pushRow = ({ text, heading }: RecipeRow, marker: string, indent: string) => {
@@ -217,6 +225,7 @@ function buildCompactBodyLines(
   }
 
   lines.push('');
+  if (videoUrl) lines.push(...wrapText(`Video  ${theme.symbols.dot}  ${videoUrl}`, contentWidth));
   lines.push(...wrapText(`${sourceLabel}  ${theme.symbols.dot}  ${sourceHost}`, contentWidth));
   lines.push(...wrapText('View original recipe', contentWidth));
 
@@ -281,6 +290,7 @@ export function RecipeCard({ recipe, width, height, sourceUrl, actionNotice }: R
   const ingredientTexts = ingredients.map((item) => item.text);
   const ingredientKeys = buildOccurrenceKeys(ingredientTexts);
   const instructionKeys = buildOccurrenceKeys(instructionTexts);
+  const videoUrl = recipeVideoUrl(recipe);
   const sourceHost = getUrlHost(sourceUrl) || (recipe.isPrivate ? 'private capture' : 'original page');
   const sourceLabel = getSourceLabel(recipe.source);
   const constrained = shouldUseCompactRecipeLayout({
@@ -299,6 +309,7 @@ export function RecipeCard({ recipe, width, height, sourceUrl, actionNotice }: R
     compactContentWidth,
     ingredients,
     instructions,
+    videoUrl,
   );
   const noticeLines = actionNotice ? 1 : 0;
   const compactBodyHeight = Math.max(4, height - compactHeaderLines.length - 2 - noticeLines);
@@ -364,7 +375,7 @@ export function RecipeCard({ recipe, width, height, sourceUrl, actionNotice }: R
               );
             }
 
-            if (line.includes('Time')) {
+            if (line.includes('Time') || /^(?:Servings|Yield) {2}/.test(line)) {
               return (
                 <Text key={compactHeaderKeys[index]} color={theme.colors.recipeText} bold>
                   {line}
@@ -574,10 +585,18 @@ export function RecipeCard({ recipe, width, height, sourceUrl, actionNotice }: R
           </Box>
 
           <Box flexDirection="column" width={sidebarWidth} minWidth={wide ? 30 : undefined} marginTop={wide ? 2 : 0}>
-            {recipe.servings > 0 && (
-              <SidebarCard title="Servings">
-                <Text color={theme.colors.recipeText} bold>
-                  {recipe.servings}
+            {yieldRows(recipe).map(({ label, value }) => (
+              <SidebarCard key={label} title={label}>
+                <Text color={theme.colors.recipeText} bold wrap="wrap">
+                  {value}
+                </Text>
+              </SidebarCard>
+            ))}
+
+            {videoUrl && (
+              <SidebarCard title="Video">
+                <Text color={theme.colors.recipeText} wrap="wrap">
+                  {videoUrl}
                 </Text>
               </SidebarCard>
             )}

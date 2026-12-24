@@ -158,6 +158,18 @@ test('sections show above their own rows, and section names alone attach to noth
   assert.doesNotMatch(formatRecipeMarkdown(namesOnly), /###/);
 });
 
+test('Markdown gives servings and yield when they say different things', () => {
+  const yieldOf = (servings: number, yieldText?: string) => formatRecipeMarkdown({
+    name: 'Pie', prepTime: 0, cookTime: 0, totalTime: 0, servings, yieldText, source: 'browser',
+  }).match(/- \*\*(?:Servings|Yield):.*/g) ?? [];
+
+  assert.deepEqual(yieldOf(20, '2 pies'), ['- **Servings:** 20', '- **Yield:** 2 pies']);
+  assert.deepEqual(yieldOf(12, '1 9x13-inch cake'), ['- **Servings:** 12', '- **Yield:** 1 9x13-inch cake']);
+  assert.deepEqual(yieldOf(12, '12 muffins'), ['- **Yield:** 12 muffins']);
+  assert.deepEqual(yieldOf(0, 'one 9-inch tart'), ['- **Yield:** one 9-inch tart']);
+  assert.deepEqual(yieldOf(8), ['- **Servings:** 8']);
+});
+
 test('exportRecipeMarkdown never replaces an existing file', () => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'parsely-export-')));
   const previousCwd = process.cwd();
