@@ -1,23 +1,28 @@
+// Terminals draw these two columns wide.
+const WIDE = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}\p{Emoji_Presentation}\u3000-\u303f\uff01-\uff60]/u;
+
 function getWidth(value: string): number {
-  return Array.from(value).length;
+  return Array.from(value).reduce((total, char) => total + (WIDE.test(char) ? 2 : 1), 0);
 }
 
 function chunkWord(word: string, width: number): string[] {
-  if (width <= 0) {
-    return [word];
-  }
-
   const chunks: string[] = [];
-  let remaining = word;
+  let chunk = '';
+  let chunkWidth = 0;
 
-  while (getWidth(remaining) > width) {
-    const segment = Array.from(remaining).slice(0, width).join('');
-    chunks.push(segment);
-    remaining = Array.from(remaining).slice(width).join('');
+  for (const char of word) {
+    const charWidth = getWidth(char);
+    if (chunk && chunkWidth + charWidth > width) {
+      chunks.push(chunk);
+      chunk = '';
+      chunkWidth = 0;
+    }
+    chunk += char;
+    chunkWidth += charWidth;
   }
 
-  if (remaining) {
-    chunks.push(remaining);
+  if (chunk) {
+    chunks.push(chunk);
   }
 
   return chunks;

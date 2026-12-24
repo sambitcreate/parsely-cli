@@ -28,3 +28,7 @@ test('wrapText preserves hanging indentation for numbered steps', () => {
     assert.ok(Array.from(line).length <= 32);
   }
 });
+
+test('wrapText counts Chinese, Japanese and Korean letters as two columns', () => {
+  assert.deepEqual(wrapText('倒入菜叶，翻炒两分钟。', 13, '03 ', '   '), ['03 倒入菜叶，', '   翻炒两分钟', '   。']);
+});
