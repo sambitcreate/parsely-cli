@@ -88,20 +88,15 @@ test('saveCredentials stores key in keychain without writing secret to disk', ()
       env: {},
     });
     assert.equal(saved.storage, 'keychain');
-    assert.equal(storedSecret, VALID_KEY);
-
-    if (fs.existsSync(saved.filePath)) {
-      const diskContent = fs.readFileSync(saved.filePath, 'utf8');
-      assert.equal(diskContent.includes(VALID_KEY), false);
-    }
+    assert.ok(storedSecret);
+    assert.equal(fs.existsSync(saved.filePath), false);
 
     const loaded = loadCredentials({
       configDir: dir,
       keychainBackend: keychain,
       env: {},
     });
-    assert.equal(loaded?.source, 'keychain');
-    assert.equal(loaded?.apiKey, VALID_KEY);
+    assert.deepEqual(loaded, { apiKey: VALID_KEY, apiUrl: 'https://parsely.recipes', source: 'keychain' });
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -173,24 +168,68 @@ test('an env key does not inherit the stored API URL, and rewriting the file tig
   }
 });
 
+/** Stand-in for macOS `security`, which is locked while the file `locked` exists. */
+const SECURITY = `
+cd "\${0%/*}"
+case "$1" in
+  -i)
+    [ -e locked ] && exit 0
+    read -r line
+    line="\${line#*-w \\"}"
+    printf %s "\${line%\\"}" > secret ;;
+  find-generic-password)
+    [ -e locked ] && exit 36
+    [ -s secret ] || exit 44
+    read -r secret < secret || :
+    echo "$secret" ;;
+  delete-generic-password)
+    [ -s secret ] || exit 44
+    [ -e locked ] && exit 36
+    : > secret ;;
+esac
+`;
+
 /**
- * Log out with stand-ins for the system keychain tools. PATH holds nothing
- * else, so these tests cannot reach the real keychain.
+ * Stand-in for `secret-tool`. As with the real one, `lookup` and `clear` exit 1
+ * silently when the key is locked, and only `search` tells that from no key.
+ * The file `prompt` is a user who answers the unlock prompt.
  */
-async function logout(t: TestContext, platform: NodeJS.Platform, tool: string | null, file?: object) {
+const SECRET_TOOL = `
+cd "\${0%/*}"
+case "$*" in "search --all --unlock "*|lookup*|store*) [ -e prompt ] && /bin/rm -f locked ;; esac
+case "$1" in
+  store)
+    [ -e locked ] && { echo "Cannot create an item in a locked collection" >&2; exit 1; }
+    /bin/cat > secret ;;
+  search)
+    [ -s secret ] || exit 0
+    echo "[/1]"
+    [ -e locked ] && { echo "Cannot get secret of a locked object" >&2; exit 0; }
+    printf 'secret = '; /bin/cat secret ;;
+  lookup)
+    [ -s secret ] && [ ! -e locked ] || exit 1
+    /bin/cat secret ;;
+  clear)
+    [ -s secret ] && [ ! -e locked ] || exit 1
+    : > secret ;;
+esac
+`;
+
+/**
+ * A home directory with a stand-in for the system keychain tool. PATH holds
+ * nothing else, so these tests cannot reach the real keychain.
+ */
+function setupKeychain(t: TestContext, platform: 'darwin' | 'linux', tool: string | null) {
   const dir = createTempDir();
   const bin = path.join(dir, 'bin');
-  const filePath = path.join(dir, 'parsely', 'credentials.json');
   fs.mkdirSync(bin);
-  fs.mkdirSync(path.dirname(filePath));
   if (tool !== null) {
     fs.writeFileSync(
       path.join(bin, platform === 'darwin' ? 'security' : 'secret-tool'),
-      `#!/bin/sh\necho "$@" >> '${dir}/calls'\n${tool}\n`,
+      `#!/bin/sh\n${tool}\n`,
       { mode: 0o755 },
     );
   }
-  if (file) fs.writeFileSync(filePath, JSON.stringify(file));
   const realPath = process.env['PATH'];
   process.env['PATH'] = bin;
   t.after(() => {
@@ -198,69 +237,108 @@ async function logout(t: TestContext, platform: NodeJS.Platform, tool: string | 
     fs.rmSync(dir, { recursive: true, force: true });
   });
 
-  let out = '';
-  let err = '';
   const env = { XDG_CONFIG_HOME: dir };
-  try {
-    const { exitCode = 0 } = await runCliCommand({ kind: 'logout' }, {
-      env,
-      credentialOptions: { env, platform },
-      stdout: new PassThrough().on('data', (chunk) => { out += chunk; }),
-      stderr: new PassThrough().on('data', (chunk) => { err += chunk; }),
-    });
-    const calls = tool === null ? '' : fs.readFileSync(path.join(dir, 'calls'), 'utf8');
-    return { exitCode, out, err, calls, fileLeft: fs.existsSync(filePath) };
-  } finally {
-    process.env['PATH'] = realPath;
-  }
+  const options = { env, platform };
+  const flag = (name: string) => (on: boolean) => (
+    on ? fs.writeFileSync(path.join(bin, name), '') : fs.rmSync(path.join(bin, name), { force: true })
+  );
+  return {
+    login: (apiKey: string, apiUrl?: string) => saveCredentials(apiKey, apiUrl, options).storage,
+    load: () => loadCredentials(options),
+    setSecret: (secret: string) => fs.writeFileSync(path.join(bin, 'secret'), secret),
+    setLocked: flag('locked'),
+    setPromptAnswered: flag('prompt'),
+    async logout() {
+      let out = '';
+      let err = '';
+      const { exitCode = 0 } = await runCliCommand({ kind: 'logout' }, {
+        env,
+        credentialOptions: options,
+        stdout: new PassThrough().on('data', (chunk) => { out += chunk; }),
+        stderr: new PassThrough().on('data', (chunk) => { err += chunk; }),
+      });
+      return { exitCode, out, err };
+    },
+  };
 }
 
-test('logout tells an empty keychain from one that would not give up the key', async (t) => {
-  const removed = await logout(t, 'darwin', 'exit 0');
-  assert.match(removed.calls, /^delete-generic-password -s parsely-cli /);
-  assert.equal(removed.exitCode, 0);
-  assert.match(removed.out, /Logged out/);
+const OTHER_KEY = `parsely_mcp_v1_${'c'.repeat(16)}_${'d'.repeat(43)}`;
+const STAGING = "https://staging.example.test:8443/it's(1)%20";
+const KEYCHAINS = [['darwin', SECURITY], ['linux', SECRET_TOOL]] as const;
 
-  for (const [platform, tool] of [['darwin', 'exit 44'], ['linux', 'exit 1'], ['linux', null]] as const) {
-    const absent = await logout(t, platform, tool);
-    assert.equal(absent.exitCode, 0, `${platform}: ${tool}`);
-    assert.match(absent.out, /No stored Parsely credentials/);
-    assert.equal(absent.err, '');
-  }
+for (const [platform, tool] of KEYCHAINS) {
+  test(`${platform}: logout with a locked keychain fails, and the key it leaves still belongs to its server`, async (t) => {
+    const keychain = setupKeychain(t, platform, tool);
+    assert.equal((await keychain.logout()).out, 'No stored Parsely credentials were found.\n');
 
-  // Locked, denied, or no keyring service running.
-  for (const [platform, tool] of [
-    ['darwin', 'exit 36'], ['darwin', 'exit 128'], ['linux', 'echo "Cannot autolaunch D-Bus" >&2; exit 1'],
-  ] as const) {
-    const failed = await logout(t, platform, tool);
-    assert.equal(failed.exitCode, 1, `${platform}: ${tool}`);
+    const stored = { apiKey: VALID_KEY, apiUrl: STAGING, source: 'keychain' };
+    assert.equal(keychain.login(VALID_KEY, STAGING), 'keychain');
+    assert.deepEqual(keychain.load(), stored);
+
+    keychain.setLocked(true);
+    const failed = await keychain.logout();
+    assert.equal(failed.exitCode, 1);
     assert.equal(failed.out, '');
     assert.match(failed.err, /^Could not remove your key from the system keychain/);
-  }
+
+    keychain.setLocked(false);
+    assert.deepEqual(keychain.load(), stored);
+    const done = await keychain.logout();
+    assert.deepEqual(done, { exitCode: 0, out: 'Logged out of Parsely and removed stored credentials.\n', err: '' });
+    assert.equal(keychain.load(), null);
+  });
+
+  test(`${platform}: a login made while the keychain is locked wins over the key left in it`, async (t) => {
+    const keychain = setupKeychain(t, platform, tool);
+    assert.equal(keychain.login(VALID_KEY), 'keychain');
+    keychain.setLocked(true);
+    assert.equal(keychain.login(OTHER_KEY, STAGING), 'file');
+    keychain.setLocked(false);
+    assert.deepEqual(keychain.load(), { apiKey: OTHER_KEY, apiUrl: STAGING, source: 'file' });
+
+    // Logging out while locked deletes the file. The older key keeps its own server.
+    keychain.setLocked(true);
+    const failed = await keychain.logout();
+    assert.equal(failed.exitCode, 1);
+    assert.match(failed.err, /^Removed the credentials file, but could not remove your key/);
+    keychain.setLocked(false);
+    assert.deepEqual(keychain.load(), { apiKey: VALID_KEY, apiUrl: 'https://parsely.us', source: 'keychain' });
+
+    // The reverse: the newer login reaches the keychain and replaces the file.
+    keychain.setLocked(true);
+    keychain.login(VALID_KEY);
+    keychain.setLocked(false);
+    assert.equal(keychain.login(OTHER_KEY, STAGING), 'keychain');
+    assert.deepEqual(keychain.load(), { apiKey: OTHER_KEY, apiUrl: STAGING, source: 'keychain' });
+  });
+}
+
+test('linux: logout removes a locked key once the unlock prompt is answered', async (t) => {
+  const keychain = setupKeychain(t, 'linux', SECRET_TOOL);
+  keychain.login(VALID_KEY);
+  keychain.setLocked(true);
+  keychain.setPromptAnswered(true);
+  assert.equal((await keychain.logout()).exitCode, 0);
+  assert.equal(keychain.load(), null);
 });
 
-test('a failed keychain removal still deletes a key kept in a file, but not the note of which server the keychain key is for', async (t) => {
-  const withKey = await logout(t, 'darwin', 'exit 36', { apiKey: VALID_KEY });
-  assert.equal(withKey.exitCode, 1);
-  assert.equal(withKey.fileLeft, false);
-  assert.match(withKey.err, /Removed the credentials file, but could not remove your key/);
-
-  const serverOnly = await logout(t, 'darwin', 'exit 36', { apiUrl: 'https://staging.example.com' });
-  assert.equal(serverOnly.exitCode, 1);
-  assert.equal(serverOnly.fileLeft, true);
+test('a keychain key that does not name its server is not used, but logout removes it', async (t) => {
+  const keychain = setupKeychain(t, 'linux', SECRET_TOOL);
+  keychain.setSecret(VALID_KEY);
+  assert.equal(keychain.load(), null);
+  assert.match((await keychain.logout()).out, /Logged out/);
 });
 
-test('login still falls back to the file when the keychain can be neither written nor cleared', () => {
-  const dir = createTempDir();
-  const keychainBackend: KeychainBackend = {
-    read: () => null,
-    write: () => false,
-    remove: () => { throw new Error('locked'); },
-  };
-  try {
-    assert.equal(saveCredentials(VALID_KEY, undefined, { configDir: dir, keychainBackend, env: {} }).storage, 'file');
-    assert.equal(loadCredentials({ configDir: dir, keychainBackend, env: {} })?.apiKey, VALID_KEY);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
+test('logout reports a keychain tool that fails, and ignores one that is not installed', async (t) => {
+  for (const [platform, tool] of [
+    ['darwin', 'exit 128'], ['linux', 'echo "Cannot autolaunch D-Bus" >&2; exit 1'],
+  ] as const) {
+    const failed = await setupKeychain(t, platform, tool).logout();
+    assert.equal(failed.exitCode, 1, platform);
+    assert.match(failed.err, /^Could not remove your key from the system keychain/);
   }
+  assert.deepEqual(
+    await setupKeychain(t, 'linux', null).logout(),
+    { exitCode: 0, out: 'No stored Parsely credentials were found.\n', err: '' },
+  );
 });
