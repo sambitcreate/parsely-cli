@@ -124,3 +124,10 @@ test('loading copy includes phase label and raw status detail', () => {
   assert.equal(getLoadingDetail(status), 'Asking AI fallback to recover recipe data.');
   assert.equal(getLoadingDetail(null), '');
 });
+
+test('getLoadingDetail strips terminal escape sequences from status messages', () => {
+  assert.equal(
+    getLoadingDetail({ phase: 'browser', message: ' \u001b]2;title\u0007Loading \u001b[31mpage\u001b[0m ' }),
+    'Loading page',
+  );
+});
