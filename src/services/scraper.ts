@@ -328,6 +328,44 @@ export function containsBrowserChallenge(html: string): boolean {
     html.includes('cf-mitigated');
 }
 
+/** Without line ends, which `^` also matches: taking them too would be slow on long runs. */
+const INLINE_SPACE = String.raw`[^\S\r\n\u2028\u2029]`;
+const SCALE_MARKER = new RegExp(`(^|\\()${INLINE_SPACE}*[123]x${INLINE_SPACE}?[-–—]${INLINE_SPACE}+`, 'gimu');
+
+/**
+ * Remove what recipe plugins leave behind: "((100 g))", "(, divided)", and scale
+ * markers such as "2x - 1 cup". "2x-4 inch strip" and "1) Mix" stay as they are.
+ */
+export function tidyRecipeText(input: string): string {
+  const text = input
+    .replace(SCALE_MARKER, '$1')
+    .replace(/\s+/g, ' ')
+    .replace(/\( ?,[ ,]*/g, '(');
+
+  const removed = new Set<number>();
+  const open: number[] = [];
+  let lastMatchedClose = -2;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === '(') {
+      open.push(i);
+    } else if (text[i] === ')') {
+      const start = open.pop();
+      if (start === undefined) {
+        // A second ")" after a complete pair. A lone one is "1)" or ":)".
+        if (lastMatchedClose === i - 1) removed.add(i);
+        continue;
+      }
+      lastMatchedClose = i;
+      if (text[start + 1] === '(') removed.add(start).add(i);
+    }
+  }
+  for (const start of open) {
+    if (text[start + 1] === '(') removed.add(start);
+  }
+
+  return text.split('').filter((_char, index) => !removed.has(index)).join('').trim();
+}
+
 function normalizeText(value: unknown): string | undefined {
   if (typeof value !== 'string') {
     return undefined;
@@ -339,8 +377,7 @@ function normalizeText(value: unknown): string | undefined {
   }
 
   const $ = cheerio.load(`<body>${trimmed}</body>`);
-  const text = sanitizeTerminalText($('body').text()).replace(/\s+/g, ' ').trim();
-  return text || undefined;
+  return tidyRecipeText(sanitizeTerminalText($('body').text())) || undefined;
 }
 
 function normalizeSectionName(value: unknown): string | undefined {

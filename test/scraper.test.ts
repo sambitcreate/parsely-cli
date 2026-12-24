@@ -24,6 +24,7 @@ import {
   normalizeAiRecipe,
   parseAiRecipeResponse,
   scrapeRecipe,
+  tidyRecipeText,
 } from '../src/services/scraper.js';
 import { loadConfig } from '../src/utils/helpers.js';
 import {
@@ -279,6 +280,42 @@ test('extractRecipeFromHtml normalizes encoded schema text', () => {
     "Don't overmix the guacamole.",
     { itemListElement: [{ text: 'Fold in cilantro.' }] },
   ]);
+});
+
+test('tidyRecipeText removes plugin leftovers and leaves ordinary text alone', () => {
+  for (const [text, tidy] of [
+    ['Chicken Tikka ((Classic))', 'Chicken Tikka (Classic)'],
+    ['🧈 1/2 cup butter ((100g), room temperature)', '🧈 1/2 cup butter (100g), room temperature'],
+    ['1 cup milk (whole))', '1 cup milk (whole)'],
+    ['1 cup milk ((whole)', '1 cup milk (whole)'],
+    ['1 onion (, divided)', '1 onion (divided)'],
+    ['6 cloves garlic (((minced)))', '6 cloves garlic (minced)'],
+    ['2x - 1 cup cream', '1 cup cream'],
+    ['Whisk.\n 1x – Add 1 cup milk (3x - 700 ml).', 'Whisk. Add 1 cup milk (700 ml).'],
+  ]) {
+    assert.equal(tidyRecipeText(text!), tidy);
+  }
+
+  for (const text of [
+    '1) Mix. 2) Bake.',
+    ') Mix.',
+    'Enjoy :)',
+    'Enjoy :))',
+    '2x-4 inch strip',
+    '2x 400g tins tomatoes',
+    'Fold 2x - then rest',
+    '1 cup nuts (almonds (or pecans))',
+  ]) {
+    assert.equal(tidyRecipeText(text), text);
+  }
+});
+
+test('tidyRecipeText stays fast on long runs of one character', () => {
+  const started = performance.now();
+  for (const run of ['\n', '\r', '\u2028', '\u2029', ' ', '(', ')', '(,', '( ', '1x - ', '\n1x']) {
+    tidyRecipeText(`a${run.repeat(100_000)}b`);
+  }
+  assert.ok(performance.now() - started < 3_000);
 });
 
 test('extractRecipeFromHtml strips terminal escape sequences from schema text', () => {
