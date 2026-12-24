@@ -7,6 +7,7 @@ import { access } from 'node:fs/promises';
 import { delimiter, isAbsolute, join } from 'node:path';
 import {
   assertSafePublicUrl,
+  isValidUrl,
   isoToMinutes,
   loadConfig,
   normalizeRecipeUrl,
@@ -244,6 +245,32 @@ function findPageTitles($: cheerio.CheerioAPI): string[] {
   ];
 }
 
+/** Find the first public image address in a schema.org `image` value. */
+function findImageUrl(
+  value: unknown,
+  nodesById: Map<string, JsonLdNode>,
+  pageUrl?: string,
+): string | undefined {
+  for (const item of toList(value)) {
+    const node = isRecord(item) && typeof item['@id'] === 'string' ? nodesById.get(item['@id']) ?? item : item;
+    const [address] = toList(isRecord(node) ? node.url ?? node.contentUrl : node);
+    if (typeof address !== 'string' || !address.trim()) continue;
+
+    try {
+      const { href } = new URL(address.trim(), pageUrl);
+      if (isValidUrl(href)) return href;
+    } catch {
+      // Not an address. Try the next image.
+    }
+  }
+
+  return undefined;
+}
+
+function findPageImage($: cheerio.CheerioAPI, pageUrl?: string): string | undefined {
+  return findImageUrl($('meta[property="og:image"]').first().attr('content'), new Map(), pageUrl);
+}
+
 export function containsBrowserChallenge(html: string): boolean {
   return html.includes('cf_chl') ||
     html.includes('window._cf_chl_opt') ||
@@ -454,7 +481,8 @@ function hasUsableBrowserRecipe(recipe: Recipe): boolean {
   );
 }
 
-export function extractRecipeFromHtml(html: string): Recipe | null {
+/** `pageUrl` resolves relative image addresses; a local file has none. */
+export function extractRecipeFromHtml(html: string, pageUrl?: string): Recipe | null {
   const $ = cheerio.load(html);
   const scripts: string[] = [];
 
@@ -468,8 +496,14 @@ export function extractRecipeFromHtml(html: string): Recipe | null {
     if (text) scripts.push(text);
   });
 
-  const recipe = findRecipeJson(scripts, findPageTitles($));
-  return recipe ? normalizeBrowserRecipe(recipe) : null;
+  const { recipes, nodesById } = collectJsonLd(scripts);
+  const recipe = pickRecipe(recipes, recipes.length > 1 ? findPageTitles($) : []);
+  if (!recipe) return null;
+
+  return {
+    ...normalizeBrowserRecipe(recipe),
+    imageUrl: findImageUrl(recipe.image, nodesById, pageUrl) ?? findPageImage($, pageUrl),
+  };
 }
 
 /* ------------------------------------------------------------------ */
@@ -776,7 +810,7 @@ async function scrapeWithBrowser(
 
     onStatus?.({ phase: 'parsing', message: 'Scanning recipe schema and JSON-LD blocks…' });
     return {
-      recipe: extractRecipeFromHtml(settledHtml),
+      recipe: extractRecipeFromHtml(settledHtml, page.url()),
       html: settledHtml,
     };
   } catch (error) {
@@ -1101,6 +1135,7 @@ export async function scrapeRecipe(
   try {
     const html = browserResult.html?.trim() || await fetchPageHtml(normalizedUrl, signal);
     const aiResult = await scrapeWithAI(normalizedUrl, extractPageText(html, AI_SOURCE_LIMIT), signal);
+    aiResult.imageUrl = findPageImage(cheerio.load(html), normalizedUrl);
     onStatus({ phase: 'done', message: 'Recipe extracted via AI!', recipe: aiResult });
     return aiResult;
   } catch (error) {

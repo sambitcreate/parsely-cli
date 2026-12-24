@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `imageUrl` in the JSON output of recipes parsed on your machine.
+
 ### Changed
 - The OpenAI fallback reads the text of the page, its titles and descriptions, and its recipe data, instead of the first 120,000 characters of HTML.
 

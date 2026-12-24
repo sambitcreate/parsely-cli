@@ -180,6 +180,34 @@ test('extractRecipeFromHtml returns a browser recipe when JSON-LD exists', () =>
   assert.deepEqual(recipe?.recipeIngredient, ['potatoes', 'salt']);
 });
 
+test('extractRecipeFromHtml finds the image of the recipe or of the page', () => {
+  const imageOf = (image: unknown, { head = '', graph = [] as object[], url = 'https://example.com/recipes/pie/' } = {}) => (
+    extractRecipeFromHtml(`<head>${head}<script type="application/ld+json">${JSON.stringify({
+      '@graph': [{ '@type': 'Recipe', name: 'Pie', image }, ...graph],
+    })}</script></head>`, url)?.imageUrl
+  );
+  const pie = 'https://example.com/pie.jpg';
+  const og = '<meta property="og:image" content="https://example.com/og.jpg?w=1&amp;h=2">';
+
+  assert.equal(imageOf(pie), pie);
+  assert.equal(imageOf(['/pie.jpg', 'https://example.com/pie-4x3.jpg']), pie);
+  assert.equal(imageOf({ '@type': 'ImageObject', '@id': '#a', url: pie, width: 1200 }), pie);
+  assert.equal(imageOf([{ '@type': 'ImageObject', contentUrl: pie }]), pie);
+  assert.equal(
+    imageOf({ '@id': 'https://example.com/#primaryimage' }, {
+      graph: [
+        { '@type': 'WebPage', primaryImageOfPage: { '@id': 'https://example.com/#primaryimage' } },
+        { '@type': 'ImageObject', '@id': 'https://example.com/#primaryimage', url: pie },
+      ],
+    }),
+    pie,
+  );
+  assert.equal(imageOf(undefined, { head: og }), 'https://example.com/og.jpg?w=1&h=2');
+  assert.equal(imageOf('data:image/png;base64,AAAA', { head: og }), 'https://example.com/og.jpg?w=1&h=2');
+  assert.equal(imageOf('http://127.0.0.1/pie.jpg'), undefined);
+  assert.equal(imageOf(undefined), undefined);
+});
+
 test('extractRecipeFromHtml accepts charset-qualified and commented JSON-LD blocks', () => {
   const recipe = extractRecipeFromHtml(`
     <html>
@@ -919,7 +947,7 @@ async function scrapeWithFakeOpenAI(
       res.statusCode = 200;
       res.rawHeaders = ['content-type', 'text/html'];
       callback?.(res);
-      (res as unknown as PassThrough).end('<html>Grandma soup, no schema</html>');
+      (res as unknown as PassThrough).end('<html><meta property="og:image" content="/soup.jpg">Grandma soup, no schema</html>');
       return req;
     }) as http.ClientRequest['end'];
     req.destroy = (() => req) as http.ClientRequest['destroy'];
@@ -969,7 +997,8 @@ for (const [label, error] of [
         : completion('```json\n{"name":"Grandma soup","recipeIngredient":["1 onion"]}\n```')
     ));
 
-    assert.equal((await recipe).name, 'Grandma soup');
+    const { name, imageUrl } = await recipe;
+    assert.deepEqual({ name, imageUrl }, { name: 'Grandma soup', imageUrl: 'http://recipe.example.test/soup.jpg' });
     assert.equal(requests.length, 2);
     assert.deepEqual(requests[1].messages, requests[0].messages);
   });
