@@ -1,12 +1,12 @@
 import type { Readable } from 'node:stream';
 import {
   loadCredentials,
-  resolveApiBaseUrl,
+  resolveCredentialBaseUrl,
   type CredentialStoreOptions,
 } from './credentials.js';
 import {
-  ParselyApiError,
   ParselyClient,
+  type CloudParseResult,
   type MultimodalParsePayload,
 } from './parsely-client.js';
 import { fromEphemeralRecipe } from './recipe-format.js';
@@ -16,6 +16,7 @@ import {
   type Recipe,
   type ScrapeStatus,
 } from './scraper.js';
+import { CliError, EXIT_CODES, ParselyApiError } from '../utils/errors.js';
 import {
   classifyRecipeInput,
   readLocalInputPayload,
@@ -47,12 +48,10 @@ export interface ParsePipelineResult {
   warning?: string;
 }
 
-function isNetworkFailure(error: unknown): boolean {
-  if (error instanceof ParselyApiError) return false;
-  if (!(error instanceof Error)) return false;
-  if (error.name === 'AbortError') return false;
-  return error instanceof TypeError
-    || /fetch failed|ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|network/i.test(error.message);
+/** Parsely could not serve the request at all, as opposed to rejecting it. */
+function isCloudUnavailable(error: unknown): boolean {
+  return error instanceof ParselyApiError
+    && (error.code === 'network' || error.code === 'service_unavailable' || error.status === 404 || error.status >= 500);
 }
 
 export async function resolveAndParseRecipe(
@@ -71,7 +70,7 @@ export async function resolveAndParseRecipe(
     if (creds) {
       const client = new ParselyClient({
         apiKey: creds.apiKey,
-        baseUrl: resolveApiBaseUrl(options.apiUrl, options.credentialOptions?.env, creds.apiUrl),
+        baseUrl: resolveCredentialBaseUrl(creds, options.apiUrl, options.credentialOptions?.env),
         fetchImpl: options.fetchImpl,
       });
 
@@ -112,10 +111,10 @@ export async function resolveAndParseRecipe(
         };
       } catch (error) {
         // Offline / network fallback for read-only URL reads
-        if (!options.save && isNetworkFailure(error)) {
+        if (!options.save && !options.signal?.aborted && isCloudUnavailable(error)) {
           options.onStatus?.({
             phase: 'browser',
-            message: 'Parsely cloud unreachable — falling back to local HTML extraction…',
+            message: 'Parsely cloud unavailable — falling back to local HTML extraction…',
           });
           const localRecipe = await scrapeLocal(classified.url, options.onStatus ?? (() => {}), options.signal);
           localRecipe.originalUrl = classified.url;
@@ -124,7 +123,7 @@ export async function resolveAndParseRecipe(
             classified,
             saved: false,
             isPrivate: false,
-            warning: 'Parsed locally because Parsely cloud was unreachable.',
+            warning: 'Parsed locally because Parsely cloud was unavailable.',
           };
         }
         throw error;
@@ -132,8 +131,9 @@ export async function resolveAndParseRecipe(
     }
 
     if (options.save) {
-      throw new Error(
+      throw new CliError(
         'Saving to your Parsely cookbook requires authentication. Run `parsely login` or set PARSELY_API_KEY.',
+        EXIT_CODES.auth,
       );
     }
 
@@ -158,7 +158,7 @@ export async function resolveAndParseRecipe(
         ? payload.content
         : `<script type="application/ld+json">${payload.content}</script>`;
       const extracted = extractRecipeFromHtml(html);
-      if (extracted) {
+      if (extracted?.recipeIngredient?.length || extracted?.recipeInstructions?.length) {
         options.onStatus?.({ phase: 'done', message: 'Recipe extracted locally!', recipe: extracted });
         return {
           recipe: extracted,
@@ -170,14 +170,15 @@ export async function resolveAndParseRecipe(
       }
     }
 
-    throw new Error(
+    throw new CliError(
       'Local file, image, PDF, and stdin parsing requires a Parsely account. Run `parsely login` or set PARSELY_API_KEY.',
+      EXIT_CODES.auth,
     );
   }
 
   const client = new ParselyClient({
     apiKey: creds.apiKey,
-    baseUrl: resolveApiBaseUrl(options.apiUrl, options.credentialOptions?.env, creds.apiUrl),
+    baseUrl: resolveCredentialBaseUrl(creds, options.apiUrl, options.credentialOptions?.env),
     fetchImpl: options.fetchImpl,
   });
 
@@ -216,6 +217,7 @@ export async function resolveAndParseRecipe(
     recipeId: result.recipeId,
     folderId: result.folderId,
     isPrivate: true,
+    warning: result.warning,
   };
 }
 
@@ -241,7 +243,7 @@ export async function saveDisplayedRecipe(
 
   const client = new ParselyClient({
     apiKey: creds.apiKey,
-    baseUrl: resolveApiBaseUrl(options.apiUrl, options.credentialOptions?.env, creds.apiUrl),
+    baseUrl: resolveCredentialBaseUrl(creds, options.apiUrl, options.credentialOptions?.env),
     fetchImpl: options.fetchImpl,
   });
 
@@ -250,24 +252,18 @@ export async function saveDisplayedRecipe(
     folderId = await client.resolveFolderId(options.folder, options.signal);
   }
 
+  const saveOptions = { save: true, folderId, signal: options.signal };
+  let result: CloudParseResult;
   if (context.classified?.type === 'url' || (!context.localPayload && context.sourceUrl && /^https?:\/\//i.test(context.sourceUrl))) {
     const url = context.classified?.type === 'url' ? context.classified.url : context.sourceUrl!;
-    const result = await client.parseUrl(url, {
-      save: true,
-      folderId,
-      signal: options.signal,
-    });
-    return { recipeId: result.recipeId, isPrivate: false };
+    result = await client.parseUrl(url, saveOptions);
+  } else if (context.localPayload) {
+    result = await client.parseMultimodal(context.localPayload, saveOptions);
+  } else {
+    throw new Error('Cannot save this recipe: missing original source URL or local payload.');
   }
-
-  if (context.localPayload) {
-    const result = await client.parseMultimodal(context.localPayload, {
-      save: true,
-      folderId,
-      signal: options.signal,
-    });
-    return { recipeId: result.recipeId, isPrivate: true };
+  if (!result.saved) {
+    throw new Error(result.warning ?? 'Parsely did not save this recipe.');
   }
-
-  throw new Error('Cannot save this recipe: missing original source URL or local payload.');
+  return { recipeId: result.recipeId, isPrivate: result.isPrivate };
 }

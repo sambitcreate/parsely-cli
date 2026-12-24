@@ -1,4 +1,15 @@
-import { DEFAULT_PARSELY_API_URL } from './credentials.js';
+import { createRequire } from 'node:module';
+import { DEFAULT_PARSELY_API_URL, isValidParselyApiKey } from './credentials.js';
+import type { CreateRecipeInput, EditRecipeInput } from '../cookbook-commands.js';
+import { CliError, EXIT_CODES, ParselyApiError } from '../utils/errors.js';
+import { sanitizeJsonStrings } from '../utils/helpers.js';
+
+const { version: CLI_VERSION } = createRequire(import.meta.url)('../../package.json') as { version: string };
+
+const MCP_TIMEOUT_MS = 20_000;
+const PARSE_TIMEOUT_MS = 45_000;
+export const MAX_RECIPE_PAGE_SIZE = 20;
+const FOLDER_PAGE_SIZE = 100;
 
 export type McpConnectionAccess = 'identity-only' | 'cookbook-read' | 'cookbook-read-write';
 
@@ -83,6 +94,14 @@ export interface CookbookRecipeDetail extends CookbookRecipeSummary {
     sodiumContent?: string;
   } | null;
   difficulty: string | null;
+  notes?: string | null;
+  personalNotes?: string | null;
+  yieldText?: string | null;
+  yieldQuantity?: number | null;
+  yieldUnit?: string | null;
+  ingredientSections?: string[];
+  instructionSections?: string[];
+  video?: EphemeralRecipePayload['video'];
   truncated: boolean;
   revision: string;
 }
@@ -111,23 +130,40 @@ export interface CloudParseResult {
   warning?: string;
 }
 
-export class ParselyApiError extends Error {
-  constructor(
-    message: string,
-    readonly status: number,
-    readonly code?: string,
-  ) {
-    super(message);
-    this.name = 'ParselyApiError';
-  }
-}
-
 export interface ParselyClientOptions {
   apiKey: string;
   baseUrl?: string;
   fetchImpl?: typeof fetch;
   clientVersion?: string;
 }
+
+/** The server answers auth failures with bare codes; say what to do instead. */
+const ERROR_CODE_MESSAGES: Record<string, string> = {
+  unauthorized: 'Parsely rejected this API key. Run `parsely login` with a new key.',
+  invalid_token: 'Parsely rejected this API key. It may be expired or revoked. Run `parsely login` with a new key.',
+  insufficient_scope: 'This API key does not have the access this command needs.',
+  rate_limited: 'Too many requests. Please try again shortly.',
+  service_unavailable: 'Parsely is temporarily unavailable. Please try again.',
+  not_found: 'This Parsely server does not offer the CLI connection.',
+};
+
+/** Turn a failed parse response into an error that says what to do and keeps the server's code. */
+function parseError(body: Record<string, unknown> | null, status: number, label: string, noEndpoint: string): ParselyApiError {
+  const error = typeof body?.error === 'string' ? body.error : undefined;
+  const code = error && /^[a-z]+(_[a-z]+)*$/.test(error) ? error : undefined;
+  if (error && !code) {
+    // These endpoints word their errors, so this is the only sign of a missing folder.
+    return new ParselyApiError(error, status, error === 'Folder not found.' ? 'invalid_folder' : undefined);
+  }
+
+  let message = code && ERROR_CODE_MESSAGES[code];
+  if (status === 404) message = noEndpoint;
+  else if (code === 'not_found') message = 'Parsely could not find this recipe or folder.';
+  return new ParselyApiError(message ?? `${label} (${code ?? `HTTP ${status}`}).`, status, code);
+}
+
+const INVALID_FOLDER_NAME = 'Parsely did not accept this folder name.';
+const INVALID_RECIPE_INPUT = 'Parsely did not accept this recipe ID or its new values.';
 
 interface JsonRpcResponse {
   jsonrpc?: string;
@@ -152,9 +188,15 @@ export class ParselyClient {
 
   constructor(options: ParselyClientOptions) {
     this.apiKey = options.apiKey.trim();
+    if (!isValidParselyApiKey(this.apiKey)) {
+      throw new CliError(
+        'Invalid Parsely API key format. Expected a key starting with "parsely_mcp_v1_".',
+        EXIT_CODES.auth,
+      );
+    }
     this.baseUrl = (options.baseUrl ?? DEFAULT_PARSELY_API_URL).replace(/\/+$/, '');
     this.fetchImpl = options.fetchImpl ?? fetch;
-    this.clientVersion = options.clientVersion ?? '2.4.0';
+    this.clientVersion = options.clientVersion ?? CLI_VERSION;
   }
 
   private authHeaders(extra: Record<string, string> = {}): Record<string, string> {
@@ -166,39 +208,73 @@ export class ParselyClient {
     };
   }
 
+  /** POST with a deadline. Redirects are refused so the key stays on this host. */
+  private async post(
+    path: string,
+    body: unknown,
+    timeoutMs: number,
+    signal?: AbortSignal,
+    headers: Record<string, string> = {},
+  ): Promise<Response> {
+    const timeout = AbortSignal.timeout(timeoutMs);
+    let response: Response;
+    try {
+      response = await this.fetchImpl(`${this.baseUrl}${path}`, {
+        method: 'POST',
+        headers: this.authHeaders(headers),
+        body: JSON.stringify(body),
+        redirect: 'manual',
+        signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
+      });
+    } catch (error) {
+      if (signal?.aborted) throw error;
+      const { host } = new URL(this.baseUrl);
+      throw new ParselyApiError(
+        timeout.aborted
+          ? `${host} took too long to respond. Please try again.`
+          : `Could not reach ${host}. Check your internet connection.`,
+        0,
+        'network',
+      );
+    }
+    if (response.status >= 300 && response.status < 400) {
+      throw new ParselyApiError(
+        `${new URL(this.baseUrl).origin} redirected the request, so your API key was not sent on. Check the API URL.`,
+        response.status,
+        'redirect',
+      );
+    }
+    return response;
+  }
+
   private async mcpRequest(
     method: string,
     params: Record<string, unknown>,
     signal?: AbortSignal,
   ): Promise<JsonRpcResponse> {
     const id = ++this.rpcId;
-    const response = await this.fetchImpl(`${this.baseUrl}/mcp`, {
-      method: 'POST',
-      headers: this.authHeaders({
-        Accept: 'application/json, text/event-stream',
-      }),
-      body: JSON.stringify({
-        jsonrpc: '2.0',
-        id,
-        method,
-        params,
-      }),
+    const response = await this.post(
+      '/mcp',
+      { jsonrpc: '2.0', id, method, params },
+      MCP_TIMEOUT_MS,
       signal,
-    });
+      { Accept: 'application/json, text/event-stream' },
+    );
 
-    const body = (await response.json().catch(() => null)) as
+    const body = (sanitizeJsonStrings(await response.json().catch(() => null))) as
       | (JsonRpcResponse & { error?: string | { code?: number; message?: string } })
       | null;
 
     if (!response.ok) {
       const errorMessage = typeof body?.error === 'string'
-        ? body.error
-        : body?.error?.message ?? `Parsely MCP request failed (HTTP ${response.status})`;
+        ? ERROR_CODE_MESSAGES[body.error] ?? body.error
+        : body?.error?.message ?? `Parsely MCP request failed (HTTP ${response.status}).`;
       throw new ParselyApiError(errorMessage, response.status, typeof body?.error === 'string' ? body.error : undefined);
     }
 
     if (!body || typeof body !== 'object') {
-      throw new ParselyApiError('Invalid response from Parsely MCP server.', response.status);
+      // Like a bad gateway: the server may have acted, but its answer is lost.
+      throw new ParselyApiError('Parsely sent an answer that could not be read.', 502);
     }
 
     if (body.error && typeof body.error === 'object') {
@@ -236,7 +312,7 @@ export class ParselyClient {
     const firstText = result?.content?.find((item) => item.type === 'text' && item.text)?.text;
     if (firstText) {
       try {
-        const parsed = JSON.parse(firstText) as Record<string, unknown>;
+        const parsed = sanitizeJsonStrings(JSON.parse(firstText) as Record<string, unknown>);
         if (parsed && typeof parsed === 'object' && 'ok' in parsed) {
           if (parsed.ok === true && 'data' in parsed) {
             return parsed.data as T;
@@ -257,6 +333,42 @@ export class ParselyClient {
     }
 
     throw new ParselyApiError(`Unexpected MCP response for ${name}`, 502);
+  }
+
+  /**
+   * Call a tool that changes the cookbook. The server hides these tools from
+   * read-only keys and answers bad arguments in protocol terms, so explain both.
+   */
+  private async callWriteTool<T>(
+    name: string,
+    args: Record<string, unknown>,
+    invalidMessage: string,
+    signal?: AbortSignal,
+  ): Promise<T> {
+    try {
+      return await this.callMcpTool<T>(name, args, signal);
+    } catch (error) {
+      if (!(error instanceof ParselyApiError)) throw error;
+      if (error.message === `MCP error -32602: Tool ${name} not found`) {
+        const { access } = await this.checkConnectionStatus(signal);
+        if (access === 'cookbook-read-write') {
+          throw new ParselyApiError('This Parsely server does not support this command yet.', 400, 'unsupported');
+        }
+        throw new ParselyApiError(
+          'This API key is read-only. Create a key with full access in Parsely under Settings > AI apps, then run `parsely login`.',
+          403,
+          'insufficient_scope',
+        );
+      }
+      const [, details] = error.message.match(/^MCP error -32602: Input validation error: Invalid arguments for tool \S+: ([\s\S]+)$/) ?? [];
+      if (details) {
+        throw new ParselyApiError(`Parsely did not accept this input: ${details}`, 400, 'invalid_request');
+      }
+      if (error.message === 'The cookbook tool input is invalid.') {
+        throw new ParselyApiError(invalidMessage, error.status, error.code);
+      }
+      throw error;
+    }
   }
 
   async initialize(signal?: AbortSignal): Promise<void> {
@@ -326,21 +438,107 @@ export class ParselyClient {
     return await this.callMcpTool('parsely_list_folders', args, signal);
   }
 
-  async resolveFolderId(folderNameOrId: string, signal?: AbortSignal): Promise<string> {
+  async listAllFolders(signal?: AbortSignal): Promise<CookbookFolderSummary[]> {
+    const folders: CookbookFolderSummary[] = [];
+    let cursor: string | undefined;
+    do {
+      const page = await this.listFolders({ limit: FOLDER_PAGE_SIZE, cursor }, signal);
+      folders.push(...page.folders);
+      cursor = page.hasMore && page.nextCursor ? page.nextCursor : undefined;
+    } while (cursor);
+    return folders;
+  }
+
+  /** Find a folder by ID, exact name, or name ignoring case. */
+  async resolveFolder(folderNameOrId: string, signal?: AbortSignal): Promise<CookbookFolderSummary> {
     const trimmed = folderNameOrId.trim();
-    const { folders } = await this.listFolders({ limit: 50 }, signal);
-    const byId = folders.find((folder) => folder.folderId === trimmed);
-    if (byId) return byId.folderId;
+    const folders = await this.listAllFolders(signal);
+
+    const exact = folders.find((folder) => folder.folderId === trimmed)
+      ?? folders.find((folder) => folder.name.trim() === trimmed);
+    if (exact) return exact;
 
     const lower = trimmed.toLowerCase();
-    const byName = folders.find((folder) => folder.name.trim().toLowerCase() === lower);
-    if (byName) return byName.folderId;
+    const matches = folders.filter((folder) => folder.name.trim().toLowerCase() === lower);
+    if (matches.length > 1) {
+      throw new ParselyApiError(
+        `More than one folder is named "${trimmed}". Match the capitals exactly, or use an ID from \`parsely folders\`.`,
+        400,
+        'ambiguous_folder',
+      );
+    }
+    if (matches[0]) return matches[0];
 
     throw new ParselyApiError(
       `Folder "${trimmed}" not found in your Parsely cookbook.`,
       404,
       'invalid_folder',
     );
+  }
+
+  async resolveFolderId(folderNameOrId: string, signal?: AbortSignal): Promise<string> {
+    return (await this.resolveFolder(folderNameOrId, signal)).folderId;
+  }
+
+  async createFolder(name: string): Promise<{ folder: CookbookFolderSummary; created: boolean }> {
+    return await this.callWriteTool('parsely_create_folder', { name }, INVALID_FOLDER_NAME);
+  }
+
+  async renameFolder(folderId: string, name: string): Promise<{ folder: CookbookFolderSummary; changed: boolean }> {
+    return await this.callWriteTool('parsely_rename_folder', { folderId, name }, INVALID_FOLDER_NAME);
+  }
+
+  async deleteFolder(folderId: string): Promise<{ folderId: string; name: string; deleted: true }> {
+    return await this.callWriteTool('parsely_delete_folder', { folderId }, 'Parsely did not accept this folder ID.');
+  }
+
+  async editRecipe(
+    recipeId: string,
+    input: EditRecipeInput,
+  ): Promise<{ recipe: CookbookRecipeDetail; changed: boolean }> {
+    try {
+      return await this.callWriteTool('parsely_edit_recipe', { recipeId, ...input }, INVALID_RECIPE_INPUT);
+    } catch (error) {
+      if (error instanceof ParselyApiError && error.code === 'conflict') {
+        throw new ParselyApiError(
+          `The recipe changed since you read it. Run \`parsely get ${recipeId} --json\` again and redo the edit.`,
+          error.status,
+          error.code,
+        );
+      }
+      throw error;
+    }
+  }
+
+  async createRecipe(input: CreateRecipeInput): Promise<{ recipe: CookbookRecipeDetail }> {
+    try {
+      const result = await this.callWriteTool<{ recipe: CookbookRecipeDetail } | null>(
+        'parsely_create_recipe',
+        { ...input },
+        INVALID_RECIPE_INPUT,
+      );
+      if (!result?.recipe?.recipeId) {
+        throw new ParselyApiError('Parsely sent an answer that could not be read.', 502);
+      }
+      return result;
+    } catch (error) {
+      if (
+        error instanceof ParselyApiError
+        && (error.code === 'network' || error.code === 'service_unavailable' || error.status >= 500)
+      ) {
+        // Creating twice makes two recipes, and the first request may have landed.
+        throw new ParselyApiError(
+          `${error.message} Check \`parsely list\` before you retry, in case the recipe was already created.`,
+          error.status,
+          error.code,
+        );
+      }
+      throw error;
+    }
+  }
+
+  async removeRecipe(recipeId: string): Promise<{ recipeId: string; title: string; removed: true }> {
+    return await this.callWriteTool('parsely_remove_recipe', { recipeId }, INVALID_RECIPE_INPUT);
   }
 
   async updateRecipe(
@@ -352,31 +550,23 @@ export class ParselyClient {
     },
     signal?: AbortSignal,
   ): Promise<{ recipeId: string; folderId: string | null; changed: boolean }> {
-    return await this.callMcpTool('parsely_update_recipe', { recipeId, ...patch }, signal);
+    return await this.callWriteTool('parsely_update_recipe', { recipeId, ...patch }, INVALID_RECIPE_INPUT, signal);
   }
 
   async parseUrl(
     url: string,
     options: { save?: boolean; folderId?: string; signal?: AbortSignal } = {},
   ): Promise<CloudParseResult> {
-    const response = await this.fetchImpl(`${this.baseUrl}/api/parse`, {
-      method: 'POST',
-      headers: this.authHeaders(),
-      body: JSON.stringify({
-        url,
-        returnData: true,
-        autoSave: Boolean(options.save),
-        ...(options.folderId ? { folderId: options.folderId } : {}),
-      }),
-      signal: options.signal,
-    });
+    const response = await this.post('/api/parse', {
+      url,
+      returnData: true,
+      autoSave: Boolean(options.save),
+      ...(options.folderId ? { folderId: options.folderId } : {}),
+    }, PARSE_TIMEOUT_MS, options.signal);
 
-    const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+    const body = (sanitizeJsonStrings(await response.json().catch(() => null))) as Record<string, unknown> | null;
     if (!response.ok || !body || body.success !== true) {
-      const message = typeof body?.error === 'string'
-        ? body.error
-        : `Parsely cloud parse failed (HTTP ${response.status})`;
-      throw new ParselyApiError(message, response.status);
+      throw parseError(body, response.status, 'Parsely cloud parse failed', ERROR_CODE_MESSAGES['not_found']!);
     }
 
     const recipe = extractRecipePayloadFromParseBody(body, url);
@@ -394,26 +584,23 @@ export class ParselyClient {
     payload: MultimodalParsePayload,
     options: { save?: boolean; folderId?: string; signal?: AbortSignal } = {},
   ): Promise<CloudParseResult> {
-    const response = await this.fetchImpl(`${this.baseUrl}/api/parse/multimodal`, {
-      method: 'POST',
-      headers: this.authHeaders(),
-      body: JSON.stringify({
-        kind: payload.kind,
-        mimeType: payload.mimeType,
-        content: payload.content,
-        ...(payload.filename ? { filename: payload.filename } : {}),
-        save: Boolean(options.save),
-        ...(options.folderId ? { folderId: options.folderId } : {}),
-      }),
-      signal: options.signal,
-    });
+    const response = await this.post('/api/parse/multimodal', {
+      kind: payload.kind,
+      mimeType: payload.mimeType,
+      content: payload.content,
+      ...(payload.filename ? { filename: payload.filename } : {}),
+      save: Boolean(options.save),
+      ...(options.folderId ? { folderId: options.folderId } : {}),
+    }, PARSE_TIMEOUT_MS, options.signal);
 
-    const body = (await response.json().catch(() => null)) as Record<string, unknown> | null;
+    const body = (sanitizeJsonStrings(await response.json().catch(() => null))) as Record<string, unknown> | null;
     if (!response.ok || !body || body.success !== true || !body.recipe || typeof body.recipe !== 'object') {
-      const message = typeof body?.error === 'string'
-        ? body.error
-        : `Parsely multimodal parse failed (HTTP ${response.status})`;
-      throw new ParselyApiError(message, response.status);
+      throw parseError(
+        body,
+        response.status,
+        'Parsely could not read this input',
+        'This Parsely server cannot read files or pasted text yet.',
+      );
     }
 
     return {
@@ -422,6 +609,7 @@ export class ParselyClient {
       recipeId: typeof body.recipeId === 'string' ? body.recipeId : undefined,
       folderId: typeof body.folderId === 'string' ? body.folderId : null,
       isPrivate: true,
+      warning: typeof body.warning === 'string' ? body.warning : undefined,
     };
   }
 }
