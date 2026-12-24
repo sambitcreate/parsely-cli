@@ -1,49 +1,141 @@
 #!/usr/bin/env node
 import { createRequire } from 'node:module';
 import { sanitizeTerminalText } from './utils/helpers.js';
+import { parseCliArgs, shouldBypassInteractiveTui } from './utils/cli-args.js';
+import { exitCodeForError } from './utils/errors.js';
+import { runCliCommand } from './cli-commands.js';
 import { runCli } from './cli-runtime.js';
 
 const require = createRequire(import.meta.url);
 const { version } = require('../package.json') as { version: string };
 
-// Simple arg parsing – accept an optional recipe URL as the first positional arg
-const args = process.argv.slice(2);
-const url = args.find((a) => !a.startsWith('-'));
-
-// Handle --help / -h
-if (args.includes('--help') || args.includes('-h')) {
-  console.log(`
-  Parsely CLI — Smart recipe scraper
+const HELP_TEXT = `
+  Parsely CLI — Multimodal recipe parser & personal cookbook client
 
   USAGE
-    parsely [url]
+    parsely [url|file|-] [options]
+    parsely login [--api-url <url>]
+    parsely logout
+    parsely status [--json]
+    parsely list [--folder <name|id> | --favorites | --pinned] [--limit <n>] [--cursor <c>] [--json|--markdown]
+    parsely search <query> [--limit <n>] [--json|--markdown]
+    parsely get <recipeId> [--json|--markdown] [--output <file>]
+    parsely create --title <t> --ingredient <line>... --step <line>... [--folder <name|id>] [--json]
+    parsely edit <recipeId> [fields] [--input <file|->] [--revision <r>] [--json]
+    parsely move <recipeId> (--folder <name|id> | --no-folder) [--json]
+    parsely remove <recipeId> [--yes] [--json]
+    parsely folders [--json]
+    parsely folders create <name> | rename <name|id> <new name> | delete <name|id> [--yes] [--json]
 
-  ARGUMENTS
-    url   Optional recipe URL to scrape immediately
+  INPUTS
+    url    Public HTTP/HTTPS recipe URL
+    file   Local .txt, .md, .html, .json, .pdf, or image (.jpg/.png/.webp/.heic)
+    -      Read recipe text/Markdown/HTML from stdin (or pipe directly into parsely)
 
-  EXAMPLES
-    parsely
-    parsely https://www.simplyrecipes.com/recipes/perfect_guacamole/
+  OPTIONS
+    --save, -s          Save parsed recipe to your Parsely cookbook
+                        (recipes from files, images, PDFs, and stdin stay private to you)
+    --folder, -f <ref>  With --save, \`create\`, or \`move\`: put the recipe in this folder
+                        (name or ID)
+    --json              Output JSON (bypasses TUI). Every command except \`login\` and \`logout\`
+    --markdown, --md    Output formatted Markdown (bypasses TUI)
+    --output, -o <path> Write JSON or Markdown output to a file (bypasses TUI)
+    --limit <n>         Results per page, 1 to 20
+    --cursor <c>        Next page of \`list\`, from nextCursor in its JSON output
+    --yes, -y           Skip the question before \`remove\` and \`folders delete\`
+                        (required when stdin is not a terminal)
+    --api-url <url>     Override Parsely API base URL (default: https://parsely.us).
+                        Every command except \`logout\`
+    --help, -h          Show this help message and ignore other arguments
+    --version, -v       Show CLI version and ignore other arguments
+    An option a command does not use is an error. Write a value that starts with
+    a dash after an equals sign: --title=-30-
 
-  The CLI scrapes recipe data using headless Chrome with an
-  AI fallback (OpenAI gpt-4o-mini). Set OPENAI_API_KEY or add
-  OPENAI_API_KEY=your_key to ~/.config/parsely/.env to enable
-  the AI fallback.
-`);
-  process.exit(0);
-}
+  RECIPE FIELDS (edit and create)
+    --title, --description, --servings <n>
+    --ingredient <line>, --step <line>   Repeat once per line, in order. In \`edit\` they replace
+                                         the whole list and need --revision, from \`get --json\`
+    edit only:   --notes, --personal-notes
+    create only: --prep-time, --cook-time, --total-time <minutes>, --tag <tag>, --source-notes
+    --input <file|->    Read the fields as a JSON object: title, description, servings,
+                        ingredients, instructions (lists of strings), and for edit: notes,
+                        personalNotes, expectedRevision; for create: prepTimeMinutes,
+                        cookTimeMinutes, totalTimeMinutes, tags, sourceNotes, folderId.
+                        Flags win over the file.
 
-// Handle --version / -v
-if (args.includes('--version') || args.includes('-v')) {
-  console.log(`parsely-cli v${version}`);
-  process.exit(0);
-}
+  AUTHENTICATION
+    Run \`parsely login\` and paste a personal Parsely API key (parsely_mcp_v1_...),
+    pipe the key in on stdin, or set the PARSELY_API_KEY environment variable.
+    A stored key is only sent to the server you logged in to.
+    Unauthenticated public URLs fall back to local structured HTML/JSON-LD extraction,
+    then to OpenAI when OPENAI_API_KEY is set (or stored in ~/.config/parsely/.env).
+
+  EXIT CODES
+    0  Success
+    1  Error, cancelled, \`status\` while logged out, or recipe not saved (--save)
+    2  Invalid command or options, or --yes is needed
+    3  Not logged in, or the key is malformed, rejected, read-only, or for another server
+    4  Recipe or folder not found
+    5  Conflict: the recipe changed since you read it, or the folder name is taken
+    Results go to stdout; messages and errors go to stderr.
+
+  TUI SHORTCUTS
+    s       Save displayed recipe to your Parsely cookbook
+    c       Copy recipe as Markdown to clipboard
+    e       Export recipe as a Markdown file in the current directory
+    n       Parse another recipe
+    ctrl+t  Toggle light/dark theme
+    q/esc   Quit
+`;
 
 async function main() {
-  await runCli(url);
+  const command = parseCliArgs(process.argv.slice(2));
+
+  if (command.kind === 'help') {
+    console.log(HELP_TEXT);
+    return;
+  }
+
+  if (command.kind === 'version') {
+    console.log(`parsely-cli v${version}`);
+    return;
+  }
+
+  const stdoutIsTTY = process.stdout.isTTY === true;
+  const stdinIsTTY = process.stdin.isTTY === true;
+
+  if (command.kind === 'get' && !shouldBypassInteractiveTui(command, { stdoutIsTTY, stdinIsTTY })) {
+    const result = await runCliCommand(command, { stdoutIsTTY, stdinIsTTY });
+    if (result.openTui) {
+      await runCli(result.openTui.initialUrl, {
+        initialRecipe: result.openTui.initialRecipe,
+        apiUrl: result.openTui.apiUrl,
+      });
+    }
+    return;
+  }
+
+  if (shouldBypassInteractiveTui(command, { stdoutIsTTY, stdinIsTTY })) {
+    const result = await runCliCommand(command, { stdoutIsTTY, stdinIsTTY });
+    if (result.exitCode) process.exitCode = result.exitCode;
+    return;
+  }
+
+  if (command.kind === 'parse') {
+    await runCli(command.input, {
+      apiUrl: command.apiUrl,
+      folder: command.folder,
+    });
+  }
 }
+
+// `parsely list | head -1` closes the pipe early; that is not an error.
+process.stdout.on('error', (error: NodeJS.ErrnoException) => {
+  if (error.code === 'EPIPE') process.exit(0);
+  throw error;
+});
 
 main().catch((error) => {
   console.error(error instanceof Error ? sanitizeTerminalText(error.message) : 'Unexpected error');
-  process.exit(1);
+  process.exit(exitCodeForError(error));
 });

@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import dns from 'node:dns/promises';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
+  assertSafePublicUrl,
   buildOccurrenceKeys,
+  getUrlHost,
   isValidUrl,
   isoToMinutes,
   loadConfig,
@@ -59,6 +62,29 @@ test('sanitizeTerminalText strips ansi and control sequences', () => {
   );
 });
 
+test('sanitizeTerminalText strips nested OSC, DCS/SOS/PM/APC, Fs escapes, and stray ESC bytes', () => {
+  assert.equal(
+    sanitizeTerminalText('Boil \u001b\u001b[0m]2;CANARY_NESTED_OSC\u001b\u001b[0m\\ water'),
+    'Boil  water',
+  );
+  assert.equal(
+    sanitizeTerminalText(
+      '\u001bP1$r0m\u001b\\\u001bXsos\u001b\\\u001b^pm\u001b\\\u001b_apc\u001b\\\u001bcSafe 🍝',
+    ),
+    'Safe 🍝',
+  );
+
+  const unterminated = sanitizeTerminalText('Prefix \u001b]2;truncated payload');
+  assert.equal(unterminated.includes('\u001b'), false);
+  assert.equal(unterminated.includes('\u0007'), false);
+  assert.equal(unterminated, 'Prefix ]2;truncated payload');
+});
+
+test('getUrlHost sanitizes terminal escapes in invalid URL fallback', () => {
+  assert.equal(getUrlHost('https://www.example.com/recipe'), 'example.com');
+  assert.equal(getUrlHost('\u001b]2;spoof\u0007not-a-url\u001b[31m'), 'not-a-url');
+});
+
 test('buildOccurrenceKeys deduplicates identical items with suffix counts', () => {
   assert.deepEqual(
     buildOccurrenceKeys(['a', 'b', 'a', 'c', 'b']),
@@ -101,6 +127,30 @@ test('isValidUrl rejects RFC 1918 private IPv4 ranges', () => {
   // 172.15 and 172.32 are NOT private
   assert.equal(isValidUrl('http://172.15.0.1'), true);
   assert.equal(isValidUrl('http://172.32.0.1'), true);
+});
+
+test('isValidUrl accepts names made of hex letters and digits', () => {
+  for (const host of ['cafe.de', 'decaf.de', 'www.cafe.de', '1.fc.de', '123.be', '0xcafe.de', '127.0.0.1.cafe.de']) {
+    assert.equal(isValidUrl(`https://${host}/recipe`), true, host);
+  }
+  assert.equal(normalizeRecipeUrl('cafe.de/recipe'), 'https://cafe.de/recipe');
+});
+
+test('isValidUrl rejects private addresses in every notation a resolver may accept', () => {
+  for (const host of [
+    // Hex, octal, single-number, and short forms of 127.0.0.1, 10.0.0.1, and 169.254.169.254.
+    '0x7f.0.0.1', '0x7f000001', '0x7f.1', '0X7F.0x0.0x0.0x1', '0177.0.0.1', '017700000001', '0177.1',
+    '2130706433', '127.1', '127.0.1', '0', '0x0', '012.0.0.1', '10.1', '0xa9.0xfe.0xa9.0xfe', '169.254.43518',
+    // Trailing dots, which `new URL` keeps, and full-width digits and dots, which it converts.
+    '127.0.0.1.', '127.0.0.1..', '0x7f.1..', '0x7f000001..', '0177.0.0.1..', '2130706433..', '127.1..',
+    '\uff11\uff12\uff17.0.0.1', '127\u30020\u30020\u30021',
+    // Not addresses at all, but never names either.
+    '256.0.0.1', '1.2.3.4.5', '08.0.0.1', '127.0.0.0x', 'cafe.1', 'example.0x7f',
+    '[::1]', '[0:0:0:0:0:0:0:1]', '[::]', '[::ffff:7f00:1]', '[::ffff:10.0.0.1]', '[::127.0.0.1]',
+    '[64:ff9b::7f00:1]', '[2002:7f00:1::]', '[fe80::1%25en0]', '[fd00::cafe]',
+  ]) {
+    assert.equal(isValidUrl(`http://${host}/`), false, host);
+  }
 });
 
 test('isValidUrl rejects cloud metadata and link-local IPv4', () => {
@@ -304,4 +354,85 @@ test('loadConfig ignores untrusted cwd .env.local and does not mutate process.en
     rmSync(untrustedCwd, { recursive: true, force: true });
     rmSync(emptyXdg, { recursive: true, force: true });
   }
+});
+
+test('isValidUrl rejects trailing-dot internal hosts and embedded credentials', () => {
+  assert.equal(isValidUrl('http://localhost./'), false);
+  assert.equal(isValidUrl('http://127.0.0.1./'), false);
+  assert.equal(isValidUrl('http://router.internal.'), false);
+  assert.equal(isValidUrl('http://printer.local.'), false);
+  assert.equal(isValidUrl('http://ip6-localhost/'), false);
+  assert.equal(isValidUrl('https://user:pass@example.com/recipe'), false);
+  assert.equal(isValidUrl('https://user@example.com/recipe'), false);
+});
+
+test('isValidUrl rejects CGNAT, multicast, documentation, and reserved IPv4 ranges', () => {
+  assert.equal(isValidUrl('http://100.64.0.1'), false);
+  assert.equal(isValidUrl('http://100.127.255.254'), false);
+  assert.equal(isValidUrl('http://100.63.255.255'), true);
+  assert.equal(isValidUrl('http://100.128.0.1'), true);
+  assert.equal(isValidUrl('http://192.0.0.1'), false);
+  assert.equal(isValidUrl('http://192.0.2.1'), false);
+  assert.equal(isValidUrl('http://198.18.0.1'), false);
+  assert.equal(isValidUrl('http://198.51.100.1'), false);
+  assert.equal(isValidUrl('http://203.0.113.1'), false);
+  assert.equal(isValidUrl('http://224.0.0.1'), false);
+  assert.equal(isValidUrl('http://240.0.0.1'), false);
+  assert.equal(isValidUrl('http://255.255.255.255'), false);
+});
+
+test('isValidUrl rejects transition and special-purpose IPv6 ranges', () => {
+  assert.equal(isValidUrl('http://[fe90::1]'), false);
+  assert.equal(isValidUrl('http://[febf::1]'), false);
+  assert.equal(isValidUrl('http://[fec0::1]'), false);
+  assert.equal(isValidUrl('http://[ff02::1]'), false);
+  assert.equal(isValidUrl('http://[2001:db8::1]'), false);
+  assert.equal(isValidUrl('http://[64:ff9b::127.0.0.1]'), false);
+  assert.equal(isValidUrl('http://[64:ff9b:1::1]'), false);
+  assert.equal(isValidUrl('http://[2002:7f00:0001::1]'), false);
+  assert.equal(isValidUrl('http://[2001:0000:4136:e378:8000:63bf:80ff:fffe]'), false);
+  assert.equal(isValidUrl('http://[::127.0.0.1]'), false);
+  assert.equal(isValidUrl('http://[::ffff:0:127.0.0.1]'), false);
+  assert.equal(isValidUrl('http://[::ffff:100.64.0.1]'), false);
+});
+
+test('assertSafePublicUrl rejects hostnames resolving to loopback or private IPs', async (t) => {
+  t.mock.method(dns, 'lookup', async (hostname: string) => {
+    if (hostname === 'rebind.example.test') {
+      return [{ address: '127.0.0.1', family: 4 }];
+    }
+    if (hostname === 'mixed.example.test') {
+      return [
+        { address: '93.184.216.34', family: 4 },
+        { address: '100.64.0.10', family: 4 },
+      ];
+    }
+    if (hostname === 'public.example.test') {
+      return [{ address: '93.184.216.34', family: 4 }];
+    }
+    return [];
+  });
+
+  await assert.rejects(
+    assertSafePublicUrl('http://rebind.example.test/canary'),
+    /Blocked unsafe DNS resolution/,
+  );
+
+  await assert.rejects(
+    assertSafePublicUrl('https://mixed.example.test/recipe'),
+    /Blocked unsafe DNS resolution/,
+  );
+
+  const parsed = await assertSafePublicUrl('https://public.example.test/recipe');
+  assert.equal(parsed.href, 'https://public.example.test/recipe');
+});
+
+test('assertSafePublicUrl propagates AbortError when aborted', async () => {
+  const controller = new AbortController();
+  controller.abort();
+
+  await assert.rejects(
+    assertSafePublicUrl('https://example.com/recipe', controller.signal),
+    (error: unknown) => error instanceof Error && error.name === 'AbortError',
+  );
 });
