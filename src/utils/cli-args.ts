@@ -449,18 +449,13 @@ export function shouldBypassInteractiveTui(
 ): boolean {
   if (command.kind !== 'get' && command.kind !== 'parse') return true;
 
-  if (command.kind === 'get') {
-    return command.json || command.markdown || Boolean(command.output) || !options.stdoutIsTTY;
-  }
-
-  // `parse` command
+  // The UI needs a keyboard as well as a screen.
   return (
-    command.json
+    !options.stdinIsTTY
+    || !options.stdoutIsTTY
+    || command.json
     || command.markdown
     || Boolean(command.output)
-    || command.save
-    || !options.stdoutIsTTY
-    || command.input === '-'
-    || (!command.input && !options.stdinIsTTY)
+    || (command.kind === 'parse' && (command.save || command.input === '-'))
   );
 }

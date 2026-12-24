@@ -78,6 +78,11 @@ test('shouldBypassInteractiveTui bypasses TUI for non-interactive flags and pipe
   const ttyGet = parseCliArgs(['get', 'rec_1']);
   assert.equal(shouldBypassInteractiveTui(ttyGet, { stdoutIsTTY: true, stdinIsTTY: true }), false);
   assert.equal(shouldBypassInteractiveTui(ttyGet, { stdoutIsTTY: false, stdinIsTTY: true }), true);
+
+  // `parsely <url> </dev/null` has a screen but no keyboard.
+  for (const command of [interactiveParse, ttyGet]) {
+    assert.equal(shouldBypassInteractiveTui(command, { stdoutIsTTY: true, stdinIsTTY: false }), true);
+  }
 });
 
 test('parseCliArgs refuses an API key on the command line without echoing it', () => {

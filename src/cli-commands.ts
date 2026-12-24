@@ -21,7 +21,7 @@ import {
 import { resolveAndParseRecipe } from './services/recipe-pipeline.js';
 import type { Recipe, scrapeRecipe } from './services/scraper.js';
 import { runCookbookCommand } from './cookbook-commands.js';
-import type { CliCommand } from './utils/cli-args.js';
+import { shouldBypassInteractiveTui, type CliCommand } from './utils/cli-args.js';
 import { CliError, EXIT_CODES } from './utils/errors.js';
 
 export interface CliCommandExecutionOptions {
@@ -323,7 +323,7 @@ export async function runCliCommand(
       writeLine(stderr, 'Warning: This recipe is very long and Parsely shortened it.');
     }
 
-    if (!command.json && !command.markdown && !command.output && stdoutIsTTY) {
+    if (!shouldBypassInteractiveTui(command, { stdoutIsTTY, stdinIsTTY })) {
       return {
         openTui: {
           initialRecipe: recipe,
