@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import type { Recipe, NutritionInfo } from './scraper.js';
+import { parseServings, type Recipe, type NutritionInfo } from './scraper.js';
 import type {
   CookbookRecipeDetail,
   CookbookRecipeSummary,
@@ -9,11 +9,26 @@ import type {
 } from './parsely-client.js';
 import { formatMinutes } from '../utils/helpers.js';
 
+type CloudRow = { text: string; section?: string } | string;
+
 /** Older catalog rows can hold plain strings or omit a list entirely. */
-function textItems(items: ReadonlyArray<{ text: string } | string> | null | undefined): string[] {
+function cloudRows(items: ReadonlyArray<CloudRow> | null | undefined): Array<{ text: string; section?: string }> {
   return (items ?? [])
-    .map((item) => (typeof item === 'string' ? item : item.text))
-    .filter((text) => typeof text === 'string' && text.trim() !== '');
+    .map((item) => (typeof item === 'string' ? { text: item } : item))
+    .filter((item) => typeof item.text === 'string' && item.text.trim() !== '')
+    .map(({ text, section }) => ({ text, section: section?.trim() || undefined }));
+}
+
+function cloudLists(
+  ingredients: ReadonlyArray<CloudRow> | null | undefined,
+  instructions: ReadonlyArray<CloudRow> | null | undefined,
+): Pick<Recipe, 'recipeIngredient' | 'ingredientRowSections' | 'recipeInstructions'> {
+  const rows = cloudRows(ingredients);
+  return {
+    recipeIngredient: rows.map((row) => row.text),
+    ingredientRowSections: rows.map((row) => row.section),
+    recipeInstructions: cloudRows(instructions).map((row) => (row.section ? row : row.text)),
+  };
 }
 
 export function fromEphemeralRecipe(
@@ -34,8 +49,7 @@ export function fromEphemeralRecipe(
     cookTime: payload.cookTime ?? 0,
     totalTime: payload.totalTime ?? 0,
     servings: payload.servings ?? 0,
-    recipeIngredient: textItems(payload.ingredients),
-    recipeInstructions: textItems(payload.instructions),
+    ...cloudLists(payload.ingredients, payload.instructions),
     originalUrl: payload.originalUrl ?? undefined,
     imageUrl: payload.imageUrl ?? undefined,
     nutrition: (payload.nutrition ?? null) as NutritionInfo | null,
@@ -68,8 +82,7 @@ export function fromMcpRecipeDetail(detail: CookbookRecipeDetail): Recipe {
     totalTime: detail.totalTimeMinutes ?? 0,
     // Ingredient amounts are for `servings`; `selectedServings` only scales them in the app.
     servings: detail.servings ?? 0,
-    recipeIngredient: detail.ingredients.map((item) => item.text),
-    recipeInstructions: detail.instructions.map((step) => step.text),
+    ...cloudLists(detail.ingredients, detail.instructions),
     originalUrl: detail.sourceUrl ?? undefined,
     imageUrl: detail.imageUrl ?? undefined,
     nutrition: (detail.nutrition ?? null) as NutritionInfo | null,
@@ -91,29 +104,61 @@ export function fromMcpRecipeDetail(detail: CookbookRecipeDetail): Recipe {
   };
 }
 
-export function extractInstructionStrings(recipe: Recipe): string[] {
-  const raw = recipe.recipeInstructions;
-  if (!raw) return [];
-  const steps: string[] = [];
-  for (const step of raw) {
+export interface RecipeRow {
+  text: string;
+  section?: string;
+  /** Set on the first row of each section. */
+  heading?: string;
+}
+
+function withHeadings(rows: Array<{ text: string; section?: string }>): RecipeRow[] {
+  let current: string | undefined;
+  return rows.map(({ text, section }) => {
+    // Rows after a section that are not part of it need a heading of their own.
+    const heading = section === current ? undefined : section ?? 'Other';
+    current = section;
+    return { text, section, heading };
+  });
+}
+
+export function ingredientRows(recipe: Recipe): RecipeRow[] {
+  return withHeadings((recipe.recipeIngredient ?? []).map((text, index) => ({
+    text,
+    section: recipe.ingredientRowSections?.[index],
+  })));
+}
+
+export function instructionRows(recipe: Recipe): RecipeRow[] {
+  const steps: Array<{ text: string; section?: string }> = [];
+  for (const step of recipe.recipeInstructions ?? []) {
     if (typeof step === 'string') {
-      steps.push(step);
-    } else if (step && typeof step === 'object') {
-      if (step.text) steps.push(step.text);
-      if (Array.isArray(step.itemListElement)) {
-        for (const sub of step.itemListElement) {
-          if (sub.text) steps.push(sub.text);
-        }
-      }
+      steps.push({ text: step });
+      continue;
+    }
+    for (const text of [step.text, ...(step.itemListElement ?? []).map((item) => item.text)]) {
+      if (text) steps.push({ text, section: step.section });
     }
   }
-  return steps;
+  return withHeadings(steps);
+}
+
+/** Servings and yield. Servings are left out when the yield in words already says them. */
+export function yieldRows(recipe: Recipe): Array<{ label: 'Servings' | 'Yield'; value: string }> {
+  const { servings, yieldText } = recipe;
+  return [
+    ...(servings > 0 && !(yieldText && parseServings(yieldText) === servings)
+      ? [{ label: 'Servings' as const, value: String(servings) }]
+      : []),
+    ...(yieldText ? [{ label: 'Yield' as const, value: yieldText }] : []),
+  ];
+}
+
+/** Where to watch the recipe video, preferring the video itself over a player. */
+export function recipeVideoUrl(recipe: Recipe): string | undefined {
+  return recipe.video?.contentUrl || recipe.video?.url || recipe.video?.embedUrl || undefined;
 }
 
 export function formatRecipeJson(recipe: Recipe): string {
-  const instructions = extractInstructionStrings(recipe);
-  const ingredients = recipe.recipeIngredient ?? [];
-
   const canonical = {
     id: recipe.id ?? recipe.recipeId ?? null,
     recipeId: recipe.recipeId ?? null,
@@ -123,15 +168,17 @@ export function formatRecipeJson(recipe: Recipe): string {
     cookTime: recipe.cookTime,
     totalTime: recipe.totalTime,
     servings: recipe.servings || null,
-    ingredients: ingredients.map((text, index) => ({
+    ingredients: ingredientRows(recipe).map(({ text, section }, index) => ({
       id: `ing-${index + 1}`,
       text,
       checked: false,
+      section: section ?? null,
     })),
-    instructions: instructions.map((text, index) => ({
+    instructions: instructionRows(recipe).map(({ text, section }, index) => ({
       id: `step-${index + 1}`,
       step: index + 1,
       text,
+      section: section ?? null,
     })),
     originalUrl: recipe.originalUrl ?? null,
     imageUrl: recipe.imageUrl ?? null,
@@ -175,38 +222,39 @@ export function formatRecipeMarkdown(recipe: Recipe): string {
   if (recipe.prepTime > 0) meta.push(`- **Prep:** ${formatMinutes(recipe.prepTime)}`);
   if (recipe.cookTime > 0) meta.push(`- **Cook:** ${formatMinutes(recipe.cookTime)}`);
   if (recipe.totalTime > 0) meta.push(`- **Total:** ${formatMinutes(recipe.totalTime)}`);
-  if (recipe.yieldText) {
-    meta.push(`- **Yield:** ${recipe.yieldText}`);
-  } else if (recipe.servings > 0) {
-    meta.push(`- **Servings:** ${recipe.servings}`);
-  }
+  for (const { label, value } of yieldRows(recipe)) meta.push(`- **${label}:** ${value}`);
   if (recipe.tags && recipe.tags.length > 0) {
     meta.push(`- **Tags:** ${recipe.tags.join(', ')}`);
   }
   if (recipe.originalUrl) {
     meta.push(`- **Source:** ${recipe.originalUrl}`);
   }
+  const videoUrl = recipeVideoUrl(recipe);
+  if (videoUrl) meta.push(`- **Video:** ${videoUrl}`);
   if (meta.length > 0) {
     lines.push(...meta, '');
   }
 
-  const ingredients = recipe.recipeIngredient ?? [];
+  const pushRows = (rows: RecipeRow[], marker: (index: number) => string) => {
+    rows.forEach(({ text, heading }, index) => {
+      if (heading) lines.push(...(index > 0 ? [''] : []), `### ${heading.replace(/\s+/g, ' ')}`, '');
+      lines.push(`${marker(index)} ${text}`);
+    });
+  };
+
+  const ingredients = ingredientRows(recipe);
   lines.push('## Ingredients', '');
   if (ingredients.length > 0) {
-    for (const item of ingredients) {
-      lines.push(`- [ ] ${item}`);
-    }
+    pushRows(ingredients, () => '- [ ]');
   } else {
     lines.push('_No ingredients listed._');
   }
   lines.push('');
 
-  const instructions = extractInstructionStrings(recipe);
+  const instructions = instructionRows(recipe);
   lines.push('## Instructions', '');
   if (instructions.length > 0) {
-    instructions.forEach((step, idx) => {
-      lines.push(`${idx + 1}. ${step}`);
-    });
+    pushRows(instructions, (index) => `${index + 1}.`);
   } else {
     lines.push('_No instructions listed._');
   }

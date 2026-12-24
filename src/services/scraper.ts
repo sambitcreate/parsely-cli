@@ -7,11 +7,13 @@ import { access } from 'node:fs/promises';
 import { delimiter, isAbsolute, join } from 'node:path';
 import {
   assertSafePublicUrl,
+  isValidUrl,
   isoToMinutes,
   loadConfig,
   normalizeRecipeUrl,
   sanitizeTerminalText,
 } from '../utils/helpers.js';
+import { extractPageText, walkPage, type PageNode } from './page-text.js';
 import { startBrowserProxy, type BrowserProxy } from '../utils/browser-proxy.js';
 import { safePublicFetchWithRedirects, UnsafeRedirectError } from '../utils/ssrf.js';
 
@@ -40,6 +42,10 @@ export interface RecipeVideoMetadata {
   uploadDate?: string | null;
 }
 
+export type RecipeInstruction =
+  | string
+  | { section?: string; text?: string; itemListElement?: Array<{ text?: string }> };
+
 export interface Recipe {
   id?: string;
   recipeId?: string;
@@ -48,9 +54,12 @@ export interface Recipe {
   prepTime: number;
   cookTime: number;
   totalTime: number;
+  /** 0 when unknown. */
   servings: number;
   recipeIngredient?: string[];
-  recipeInstructions?: Array<string | { text?: string; itemListElement?: Array<{ text?: string }> }>;
+  /** The section of each `recipeIngredient` row, or undefined for a row outside one. */
+  ingredientRowSections?: Array<string | undefined>;
+  recipeInstructions?: RecipeInstruction[];
   originalUrl?: string;
   imageUrl?: string;
   nutrition?: NutritionInfo | null;
@@ -60,6 +69,7 @@ export interface Recipe {
   yieldText?: string | null;
   yieldQuantity?: number | null;
   yieldUnit?: string | null;
+  /** Section names only. They do not say which rows belong to them. */
   ingredientSections?: string[];
   instructionSections?: string[];
   video?: RecipeVideoMetadata | null;
@@ -133,31 +143,18 @@ const STARTUP_BROWSER_ENV_PATHS = [
 /*  JSON-LD helpers                                                    */
 /* ------------------------------------------------------------------ */
 
-/**
- * Walk through JSON-LD script blocks and return the first Recipe object found.
- * Handles direct Recipe type, @graph arrays, and nested lists.
- */
-export function findRecipeJson(scripts: string[]): Record<string, unknown> | null {
-  const isRecord = (value: unknown): value is Record<string, unknown> =>
-    Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+type JsonLdNode = Record<string, unknown>;
 
-  const isRecipeType = (value: unknown): boolean => {
-    const types = Array.isArray(value) ? value : [value];
-
-    return types.some((type) => {
-      if (typeof type !== 'string') {
-        return false;
-      }
-
-      const normalized = type.trim().toLowerCase();
-      return normalized === 'recipe' || normalized.endsWith('/recipe') || normalized.endsWith('#recipe');
-    });
-  };
+/** Collect every Recipe, in page order, and the nodes others refer to by `@id`. */
+function collectJsonLd(scripts: string[]): { recipes: JsonLdNode[]; nodesById: Map<string, JsonLdNode> } {
+  const recipes: JsonLdNode[] = [];
+  const nodesById = new Map<string, JsonLdNode>();
+  const sizesById = new Map<string, number>();
 
   for (const raw of scripts) {
     let data: unknown;
     try {
-      data = JSON.parse(cleanJsonLd(raw));
+      data = parseJsonLd(raw);
     } catch {
       continue;
     }
@@ -169,7 +166,7 @@ export function findRecipeJson(scripts: string[]): Record<string, unknown> | nul
     for (let i = 0; i < candidates.length; i++) {
       const obj = candidates[i];
       if (Array.isArray(obj)) {
-        candidates.push(...obj);
+        for (const item of obj) candidates.push(item);
         continue;
       }
 
@@ -180,7 +177,15 @@ export function findRecipeJson(scripts: string[]): Record<string, unknown> | nul
       seen.add(obj);
 
       if (isRecipeType(obj['@type'])) {
-        return obj;
+        recipes.push(obj);
+      }
+
+      // References repeat the `@id` with little else, so keep the largest node.
+      const id = obj['@id'];
+      const size = Object.keys(obj).length;
+      if (typeof id === 'string' && size > (sizesById.get(id) ?? 0)) {
+        nodesById.set(id, obj);
+        sizesById.set(id, size);
       }
 
       if (obj['@graph']) {
@@ -191,13 +196,174 @@ export function findRecipeJson(scripts: string[]): Record<string, unknown> | nul
     }
   }
 
-  return null;
+  return { recipes, nodesById };
+}
+
+function toList(value: unknown): unknown[] {
+  return (Array.isArray(value) ? value : [value]).filter(Boolean);
+}
+
+function textWords(text: string): string[] {
+  return text
+    .replace(/[¼-¾⅐-⅞]/gu, ' $&')
+    .normalize('NFKD')
+    .toLowerCase()
+    .match(/[\p{L}\p{N}]+/gu) ?? [];
+}
+
+/**
+ * Pick the recipe the page is about. Related recipes and sub-recipes can be
+ * longer, so a name in the page titles counts for more than the number of rows,
+ * and complete recipes are compared by rows only when they share a name.
+ */
+function pickRecipe(recipes: JsonLdNode[], pageTitles: string[]): JsonLdNode | null {
+  const titles = pageTitles.map((title) => ` ${textWords(title.slice(0, 1_000)).join(' ')} `);
+  let best: { recipe: JsonLdNode; name: string; rank: number; rows: number } | null = null;
+
+  for (const recipe of recipes) {
+    const ingredients = toList(recipe.recipeIngredient ?? recipe.ingredients).length;
+    const steps = toList(recipe.recipeInstructions)
+      .flatMap((step) => (isRecord(step) && step.itemListElement ? toList(step.itemListElement) : [step]))
+      .length;
+    const rows = ingredients + steps;
+    const complete = ingredients > 0 && steps > 0;
+    const name = textWords(normalizeText(recipe.name) ?? '').join(' ');
+    const named = name !== '' && titles.some((title) => title.includes(` ${name} `));
+    const rank = (rows > 0 ? 4 : 0) + (named ? 2 : 0) + (complete ? 1 : 0);
+
+    if (
+      !best
+      || rank > best.rank
+      || (rank === best.rank && rows > best.rows && (!complete || name === best.name))
+    ) {
+      best = { recipe, name, rank, rows };
+    }
+  }
+
+  return best?.recipe ?? null;
+}
+
+/**
+ * Find the Recipe object in the JSON-LD script blocks. With several, prefer one
+ * named in `pageTitles`, then one with both ingredients and steps, then the first.
+ * Handles direct Recipe type, @graph arrays, and nested lists.
+ */
+export function findRecipeJson(scripts: string[], pageTitles: string[] = []): Record<string, unknown> | null {
+  return pickRecipe(collectJsonLd(scripts).recipes, pageTitles);
+}
+
+function findPageTitles($: cheerio.CheerioAPI): string[] {
+  return [
+    $('title').first().text(),
+    $('meta[property="og:title"]').first().attr('content') ?? '',
+    $('h1').first().text(),
+  ];
+}
+
+function toPublicUrl(value: unknown, pageUrl?: string): string | undefined {
+  if (typeof value !== 'string' || !value.trim()) return undefined;
+  try {
+    const { href } = new URL(value.trim(), pageUrl);
+    return isValidUrl(href) ? href : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Follow an `@id` reference to the node it names. */
+function resolveNode(value: unknown, nodesById: Map<string, JsonLdNode>): unknown {
+  const id = isRecord(value) ? value['@id'] : undefined;
+  return (typeof id === 'string' && nodesById.get(id)) || value;
+}
+
+/** Find the first public image address in a schema.org `image` value. */
+function findImageUrl(
+  value: unknown,
+  nodesById: Map<string, JsonLdNode>,
+  pageUrl?: string,
+): string | undefined {
+  for (const item of toList(value)) {
+    const node = resolveNode(item, nodesById);
+    const [address] = toList(isRecord(node) ? node.url ?? node.contentUrl : node);
+    const url = toPublicUrl(address, pageUrl);
+    if (url) return url;
+  }
+
+  return undefined;
+}
+
+/** Find the first video with a public address in a schema.org `video` value. */
+function findVideo(
+  value: unknown,
+  nodesById: Map<string, JsonLdNode>,
+  pageUrl?: string,
+): RecipeVideoMetadata | undefined {
+  for (const item of toList(value)) {
+    const node = resolveNode(item, nodesById);
+    if (!isRecord(node)) continue;
+
+    const video: RecipeVideoMetadata = {
+      name: normalizeText(node.name) ?? null,
+      description: normalizeText(node.description) ?? null,
+      url: toPublicUrl(node.url, pageUrl) ?? null,
+      contentUrl: toPublicUrl(node.contentUrl, pageUrl) ?? null,
+      embedUrl: toPublicUrl(node.embedUrl, pageUrl) ?? null,
+      thumbnailUrl: findImageUrl(node.thumbnailUrl, nodesById, pageUrl) ?? null,
+      duration: normalizeText(node.duration) ?? null,
+      uploadDate: normalizeText(node.uploadDate) ?? null,
+    };
+    if (video.contentUrl || video.url || video.embedUrl) return video;
+  }
+
+  return undefined;
+}
+
+function findPageImage($: cheerio.CheerioAPI, pageUrl?: string): string | undefined {
+  return findImageUrl($('meta[property="og:image"]').first().attr('content'), new Map(), pageUrl);
 }
 
 export function containsBrowserChallenge(html: string): boolean {
   return html.includes('cf_chl') ||
     html.includes('window._cf_chl_opt') ||
     html.includes('cf-mitigated');
+}
+
+/** Without line ends, which `^` also matches: taking them too would be slow on long runs. */
+const INLINE_SPACE = String.raw`[^\S\r\n\u2028\u2029]`;
+const SCALE_MARKER = new RegExp(`(^|\\()${INLINE_SPACE}*[123]x${INLINE_SPACE}?[-–—]${INLINE_SPACE}+`, 'gimu');
+
+/**
+ * Remove what recipe plugins leave behind: "((100 g))", "(, divided)", and scale
+ * markers such as "2x - 1 cup". "2x-4 inch strip" and "1) Mix" stay as they are.
+ */
+export function tidyRecipeText(input: string): string {
+  const text = input
+    .replace(SCALE_MARKER, '$1')
+    .replace(/\s+/g, ' ')
+    .replace(/\( ?,[ ,]*/g, '(');
+
+  const removed = new Set<number>();
+  const open: number[] = [];
+  let lastMatchedClose = -2;
+  for (let i = 0; i < text.length; i += 1) {
+    if (text[i] === '(') {
+      open.push(i);
+    } else if (text[i] === ')') {
+      const start = open.pop();
+      if (start === undefined) {
+        // A second ")" after a complete pair. A lone one is "1)" or ":)".
+        if (lastMatchedClose === i - 1) removed.add(i);
+        continue;
+      }
+      lastMatchedClose = i;
+      if (text[start + 1] === '(') removed.add(start).add(i);
+    }
+  }
+  for (const start of open) {
+    if (text[start + 1] === '(') removed.add(start);
+  }
+
+  return text.split('').filter((_char, index) => !removed.has(index)).join('').trim();
 }
 
 function normalizeText(value: unknown): string | undefined {
@@ -211,69 +377,50 @@ function normalizeText(value: unknown): string | undefined {
   }
 
   const $ = cheerio.load(`<body>${trimmed}</body>`);
-  const text = sanitizeTerminalText($('body').text()).replace(/\s+/g, ' ').trim();
-  return text || undefined;
+  return tidyRecipeText(sanitizeTerminalText($('body').text())) || undefined;
 }
 
-function normalizeInstruction(
-  value: unknown,
-): string | { text?: string; itemListElement?: Array<{ text?: string }> } | undefined {
+function normalizeSectionName(value: unknown): string | undefined {
+  const name = normalizeText(value)?.replace(/\s*:$/u, '');
+  return name && !/^ingredients?$/iu.test(name) ? name : undefined;
+}
+
+function normalizeInstruction(value: unknown): RecipeInstruction | undefined {
   if (typeof value === 'string') {
     return normalizeText(value);
   }
 
-  if (!value || typeof value !== 'object') {
+  if (!isRecord(value)) {
     return undefined;
   }
 
-  const text = normalizeText((value as { text?: unknown }).text);
-  const itemListElement = Array.isArray((value as { itemListElement?: unknown }).itemListElement)
-    ? (value as { itemListElement: Array<{ text?: unknown }> }).itemListElement
-        .map((item) => {
-          const normalized = normalizeText(item?.text);
-          return normalized ? { text: normalized } : null;
-        })
-        .filter((item): item is { text: string } => item !== null)
+  // A step can have a name too, but only a HowToSection groups steps.
+  const section = schemaTypeNames(value['@type']).includes('howtosection')
+    ? normalizeSectionName(value.name)
     : undefined;
+  const text = normalizeText(value.text);
+  const itemListElement = toList(value.itemListElement)
+    .map((item) => normalizeText(isRecord(item) ? item.text : item))
+    .filter((item): item is string => Boolean(item))
+    .map((item) => ({ text: item }));
 
-  if (text) {
-    return { text, ...(itemListElement && itemListElement.length > 0 ? { itemListElement } : {}) };
+  if (!text && itemListElement.length === 0) {
+    return undefined;
   }
 
-  if (itemListElement && itemListElement.length > 0) {
-    return { itemListElement };
-  }
-
-  return undefined;
+  return {
+    ...(section ? { section } : {}),
+    ...(text ? { text } : {}),
+    ...(itemListElement.length > 0 ? { itemListElement } : {}),
+  };
 }
 
-function normalizeInstructions(
-  value: unknown,
-): Recipe['recipeInstructions'] | undefined {
-  if (Array.isArray(value)) {
-    const steps = value
-      .map((step) => normalizeInstruction(step))
-      .filter(
-        (
-          step,
-        ): step is string | { text?: string; itemListElement?: Array<{ text?: string }> } =>
-          Boolean(step),
-      );
+function normalizeInstructions(value: unknown): RecipeInstruction[] | undefined {
+  const steps = toList(value)
+    .map((step) => normalizeInstruction(step))
+    .filter((step): step is RecipeInstruction => Boolean(step));
 
-    return steps.length > 0 ? steps : undefined;
-  }
-
-  const single = normalizeInstruction(value);
-  return single ? [single] : undefined;
-}
-
-function toFiniteNumber(value: unknown): number | null {
-  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
-  if (typeof value === 'string') {
-    const n = Number(value);
-    return Number.isFinite(n) ? n : null;
-  }
-  return null;
+  return steps.length > 0 ? steps : undefined;
 }
 
 function parseTimeField(value: unknown): number {
@@ -306,17 +453,35 @@ function parseDurationPart(value: string, pattern: RegExp): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
-function parseServings(value: unknown): number {
-  const n = toFiniteNumber(value);
-  if (n != null && n > 0) return Math.round(n);
-  if (typeof value === 'string') {
-    const match = value.match(/(\d+)/);
-    if (match) return parseInt(match[1], 10);
+const NUMBER = String.raw`(?<![\d.])\d{1,5}(?:\.\d{1,3})?(?:\s?[¼½¾⅓⅔⅛]|\s\d/\d)?`;
+const SIZE_UNIT = String.raw`(?:\s?["″”]|-?in\b|[\s-]?(?:inch(?:es)?|cm|mm|px|pixels?|kg|g|grams?|ml|oz|ounces?|lbs?|pounds?)\b)`;
+const DIMENSIONS = new RegExp(`${NUMBER}${SIZE_UNIT}?-?(?:\\s?(?:[x×]|by)\\s?${NUMBER}${SIZE_UNIT}?)+`, 'giu');
+const SIZES = new RegExp(
+  `${DIMENSIONS.source}|${NUMBER}(?:-?\\s?(?:[-–]|to|or)\\s?${NUMBER})?${SIZE_UNIT}`,
+  'giu',
+);
+
+/** Read how many a recipe makes. Returns 0 when it does not say. */
+export function parseServings(value: unknown): number {
+  if (Array.isArray(value)) {
+    return value.reduce<number>((found, item) => found || parseServings(item), 0);
   }
-  if (Array.isArray(value) && value.length > 0) {
-    return parseServings(value[0]);
-  }
-  return 4;
+  if (isRecord(value)) return parseServings(value.value ?? value.minValue);
+
+  const text = typeof value === 'number' ? String(value) : normalizeText(value) ?? '';
+  // "one 9-inch tart" and "1200 x 800" are sizes, not counts.
+  const count = Number(text.replace(SIZES, ' ').match(/(?<![\d.-])\d+(?:\.\d+)?/)?.[0]);
+  return Number.isFinite(count) ? count : 0;
+}
+
+/** The yield in words, such as "12 muffins". A bare number is only `servings`. */
+function findYieldText(value: unknown): string | undefined {
+  const texts = toList(value)
+    .map((item) => normalizeText(
+      isRecord(item) ? [item.value ?? item.minValue, item.unitText].filter(Boolean).join(' ') : item,
+    ))
+    .filter((text) => text && /\p{L}/u.test(text.replace(DIMENSIONS, '')));
+  return texts.find((text) => parseServings(text) > 0) ?? texts[0];
 }
 
 function normalizeNutrition(value: unknown): NutritionInfo | null {
@@ -349,6 +514,10 @@ function normalizeNutrition(value: unknown): NutritionInfo | null {
   return hasAny ? info : null;
 }
 
+function recipeYield(recipe: Record<string, unknown>): unknown {
+  return recipe.recipeYield ?? recipe.yield ?? recipe.servings;
+}
+
 function normalizeRecipePayload(
   recipe: Record<string, unknown>,
   source: Recipe['source'],
@@ -369,7 +538,7 @@ function normalizeRecipePayload(
     prepTime,
     cookTime,
     totalTime,
-    servings: parseServings(recipe.recipeYield ?? recipe.yield ?? recipe.servings),
+    servings: parseServings(recipeYield(recipe)),
     recipeIngredient: recipeIngredient.length > 0 ? recipeIngredient : undefined,
     recipeInstructions: normalizeInstructions(recipe.recipeInstructions),
     nutrition: normalizeNutrition(recipe.nutrition),
@@ -404,7 +573,92 @@ function hasUsableBrowserRecipe(recipe: Recipe): boolean {
   );
 }
 
-export function extractRecipeFromHtml(html: string): Recipe | null {
+/** Ingredient lists of WP Recipe Maker, Tasty Recipes, and Mediavine Create. */
+const INGREDIENT_LISTS = '.wprm-recipe-ingredients-container, .tasty-recipes-ingredients, .mv-create-ingredients';
+
+interface IngredientRow {
+  text: string;
+  section?: string;
+}
+
+/**
+ * Recipe data has no ingredient sections, so read them from the page. Returns
+ * them only if every row of a list on the page is the same ingredient.
+ */
+function findIngredientRowSections(
+  $: cheerio.CheerioAPI,
+  ingredients: string[],
+): Array<string | undefined> | undefined {
+  const lists = new Set<unknown>($(INGREDIENT_LISTS).toArray());
+  if (lists.size === 0) return undefined;
+
+  const groups = new Set<unknown>($('.wprm-recipe-ingredient-group').toArray());
+  const wanted = ingredients.map((ingredient) => [...new Set(textWords(ingredient))]);
+  let found: Array<string | undefined> | undefined;
+  let rows: IngredientRow[] | null = null;
+  let section: string | undefined;
+  let line: { text: string; bold: boolean } | null = null;
+  let boldDepth = 0;
+
+  const isWanted = (row: IngredientRow, index: number) => {
+    const words = new Set(textWords(row.text));
+    return wanted[index]!.every((word) => words.has(word));
+  };
+
+  // One pass, because lists and rows can sit inside each other.
+  walkPage($.root()[0] as PageNode, (node) => {
+    if (found || node.type === 'script' || node.type === 'style') return false;
+
+    if (!rows) {
+      if (!lists.has(node)) return;
+      const listRows: IngredientRow[] = [];
+      rows = listRows;
+      section = undefined;
+      return () => {
+        rows = null;
+        if (listRows.length === wanted.length && listRows.some((row) => row.section) && listRows.every(isWanted)) {
+          found = listRows.map((row) => row.section);
+        }
+      };
+    }
+
+    if (line) {
+      if (node.type === 'text') {
+        line.text += node.data ?? '';
+        if (boldDepth === 0 && node.data?.trim()) line.bold = false;
+      } else if (node.name === 'strong' || node.name === 'b') {
+        boldDepth += 1;
+        return () => { boldDepth -= 1; };
+      }
+      return;
+    }
+
+    if (groups.has(node)) section = undefined;
+    if (!/^(?:h[2-6]|li|p)$/.test(node.name ?? '')) return;
+
+    const current = { text: '', bold: true };
+    line = current;
+    return () => {
+      line = null;
+      const text = current.text.replace(/\s+/g, ' ').trim();
+      if (node.name === 'li') {
+        if (text) rows?.push({ text, section });
+      } else if (node.name !== 'p' || (text && (current.bold || text.endsWith(':')))) {
+        section = normalizeSectionName(text);
+      }
+    };
+  });
+
+  return found;
+}
+
+function sectionNames(sections: Array<string | undefined>): string[] | undefined {
+  const names = [...new Set(sections.filter((section): section is string => Boolean(section)))];
+  return names.length > 0 ? names : undefined;
+}
+
+/** `pageUrl` resolves relative image addresses; a local file has none. */
+export function extractRecipeFromHtml(html: string, pageUrl?: string): Recipe | null {
   const $ = cheerio.load(html);
   const scripts: string[] = [];
 
@@ -418,8 +672,24 @@ export function extractRecipeFromHtml(html: string): Recipe | null {
     if (text) scripts.push(text);
   });
 
-  const recipe = findRecipeJson(scripts);
-  return recipe ? normalizeBrowserRecipe(recipe) : null;
+  const { recipes, nodesById } = collectJsonLd(scripts);
+  const recipe = pickRecipe(recipes, recipes.length > 1 ? findPageTitles($) : []);
+  if (!recipe) return null;
+
+  const normalized = normalizeBrowserRecipe(recipe);
+  const ingredientRowSections = findIngredientRowSections($, normalized.recipeIngredient ?? []);
+
+  return {
+    ...normalized,
+    yieldText: findYieldText(recipeYield(recipe)),
+    video: findVideo(recipe.video, nodesById, pageUrl),
+    ingredientRowSections,
+    ingredientSections: sectionNames(ingredientRowSections ?? []),
+    instructionSections: sectionNames(
+      (normalized.recipeInstructions ?? []).map((step) => (typeof step === 'string' ? undefined : step.section)),
+    ),
+    imageUrl: findImageUrl(recipe.image, nodesById, pageUrl) ?? findPageImage($, pageUrl),
+  };
 }
 
 /* ------------------------------------------------------------------ */
@@ -450,17 +720,20 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-function cleanJsonLd(raw: string): string {
-  return raw
-    .trim()
-    .replace(/^<!--/u, '')
-    .replace(/-->$/u, '')
-    .trim();
+/** Parse a JSON-LD block, cutting it out of comment or CDATA markers if needed. */
+function parseJsonLd(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    const text = raw.match(/^[^[{]*<!\[CDATA\[([\s\S]*)\]\]>/u)?.[1] ?? raw;
+    const end = Math.max(text.lastIndexOf('}'), text.lastIndexOf(']'));
+    return JSON.parse(text.slice(Math.max(0, text.search(/[[{]/u)), end + 1));
+  }
 }
 
 function schemaTypeNames(value: unknown): string[] {
   if (typeof value === 'string') {
-    const normalized = value.trim().split('/').pop()?.toLowerCase();
+    const normalized = value.trim().split(/[/#]/).pop()?.toLowerCase();
     return normalized ? [normalized] : [];
   }
 
@@ -571,11 +844,7 @@ function formatTimeoutError(message: string, signal?: AbortSignal): Error {
   return signal?.aborted ? createAbortError() : new Error(message);
 }
 
-function limitAiSource(value: string): string {
-  return value.trim().slice(0, AI_SOURCE_LIMIT);
-}
-
-async function fetchAiSource(url: string, signal?: AbortSignal): Promise<string> {
+async function fetchPageHtml(url: string, signal?: AbortSignal): Promise<string> {
   throwIfAborted(signal);
 
   const { signal: timedSignal, cleanup } = createTimedSignal(signal, PAGE_TIMEOUT_MS);
@@ -594,7 +863,7 @@ async function fetchAiSource(url: string, signal?: AbortSignal): Promise<string>
       throw new Error(`Failed to load recipe page for AI fallback (${response.status})`);
     }
 
-    return limitAiSource(await response.text());
+    return await response.text();
   } catch (error) {
     if (error instanceof UnsafeRedirectError) {
       throw error;
@@ -727,7 +996,7 @@ async function scrapeWithBrowser(
 
     onStatus?.({ phase: 'parsing', message: 'Scanning recipe schema and JSON-LD blocks…' });
     return {
-      recipe: extractRecipeFromHtml(settledHtml),
+      recipe: extractRecipeFromHtml(settledHtml, page.url()),
       html: settledHtml,
     };
   } catch (error) {
@@ -764,43 +1033,43 @@ async function scrapeWithBrowser(
 const AI_SYSTEM_PROMPT =
   'You are a precise recipe extractor. Return strictly minified JSON with keys: ' +
   'name, description, prepTime, cookTime, totalTime, servings, recipeIngredient, recipeInstructions, nutrition. ' +
-  'Units: time values in minutes as numbers (e.g. 30, not "PT30M"); servings as a single number. ' +
+  'Units: time values in minutes as numbers (e.g. 30, not "PT30M"); servings as a single number, or null if the page does not say. ' +
   'recipeIngredient: array of plain strings (e.g. ["2 cups flour", "1 tsp salt"]). ' +
   'recipeInstructions: array of plain strings, one per step. ' +
   'nutrition: {calories, fatContent, proteinContent, carbohydrateContent, fiberContent, sugarContent, sodiumContent} ' +
   '(all optional strings, include units e.g. "25g", "500 calories"). Set nutrition to null if not available. ' +
-  'If information is missing, use reasonable defaults (0 for times, 4 for servings). ' +
+  'If information is missing, use 0 for times and null for servings. ' +
   'Use only the provided page content. Do not invent data.';
 
 /**
  * Shape contract for the JSON returned by the AI recipe extractor.
  *
- * All fields are optional because the model may omit any of them; when it
- * does include a field, we require the correct shape so `normalizeAiRecipe`
- * can trust its input instead of silently swallowing shape drift.
+ * The model may omit any field or answer null. When it does include a field,
+ * we require the correct shape so `normalizeAiRecipe` can trust its input
+ * instead of silently swallowing shape drift.
  * Unknown keys are allowed to survive minor prompt/model changes.
  */
 export const aiRecipeSchema = z.object({
-  name: z.string().optional(),
-  description: z.string().optional(),
-  prepTime: z.number().optional(),
-  cookTime: z.number().optional(),
-  totalTime: z.number().optional(),
-  servings: z.number().optional(),
-  recipeIngredient: z.array(z.string()).optional(),
+  name: z.string().nullish(),
+  description: z.string().nullish(),
+  prepTime: z.number().nullish(),
+  cookTime: z.number().nullish(),
+  totalTime: z.number().nullish(),
+  servings: z.number().nullish(),
+  recipeIngredient: z.array(z.string()).nullish(),
   recipeInstructions: z
     .array(
       z.union([
         z.string(),
         z.object({
-          text: z.string().optional(),
+          text: z.string().nullish(),
           itemListElement: z
-            .array(z.object({ text: z.string().optional() }))
-            .optional(),
+            .array(z.object({ text: z.string().nullish() }))
+            .nullish(),
         }),
       ]),
     )
-    .optional(),
+    .nullish(),
   nutrition: z
     .object({
       calories: z.string().nullish(),
@@ -837,7 +1106,7 @@ const AI_RESPONSE_FORMAT: OpenAI.ResponseFormatJSONSchema = {
         prepTime: { type: 'number' },
         cookTime: { type: 'number' },
         totalTime: { type: 'number' },
-        servings: { type: 'number' },
+        servings: { type: ['number', 'null'] },
         recipeIngredient: { type: 'array', items: { type: 'string' } },
         recipeInstructions: { type: 'array', items: { type: 'string' } },
         nutrition: {
@@ -1050,10 +1319,9 @@ export async function scrapeRecipe(
   onStatus({ phase: 'ai', message: 'Falling back to AI scraper\u2026' });
 
   try {
-    const pageSource = browserResult.html && browserResult.html.trim()
-      ? limitAiSource(browserResult.html)
-      : await fetchAiSource(normalizedUrl, signal);
-    const aiResult = await scrapeWithAI(normalizedUrl, pageSource, signal);
+    const html = browserResult.html?.trim() || await fetchPageHtml(normalizedUrl, signal);
+    const aiResult = await scrapeWithAI(normalizedUrl, extractPageText(html, AI_SOURCE_LIMIT), signal);
+    aiResult.imageUrl = findPageImage(cheerio.load(html), normalizedUrl);
     onStatus({ phase: 'done', message: 'Recipe extracted via AI!', recipe: aiResult });
     return aiResult;
   } catch (error) {

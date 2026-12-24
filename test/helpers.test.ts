@@ -37,6 +37,69 @@ test('normalizeRecipeUrl preserves valid http URLs', () => {
   );
 });
 
+test('normalizeRecipeUrl accepts a scheme in capitals', () => {
+  assert.equal(normalizeRecipeUrl('HTTPS://example.com/Recipe'), 'https://example.com/Recipe');
+});
+
+test('normalizeRecipeUrl unwraps share and redirect links', () => {
+  const target = 'https://example.com/recipe?id=12&print=1';
+  const encoded = encodeURIComponent(target);
+  for (const link of [
+    `https://www.google.com/url?sa=t&source=web&rct=j&url=${encoded}&ved=2ahUKE`,
+    `https://www.google.co.uk/url?q=${encoded}&sa=D&usg=AOvVaw`,
+    'https://www.google.com/amp/s/example.com/recipe?id=12&print=1',
+    'https://example-com.cdn.ampproject.org/c/s/example.com/recipe?id=12&print=1',
+    `https://l.facebook.com/l.php?u=${encodeURIComponent(`${target}&fbclid=IwAR0abc`)}&h=AT0`,
+    `https://l.instagram.com/?u=${encoded}&e=AT0`,
+    `https://nam02.safelinks.protection.outlook.com/?url=${encoded}&data=05%7C01&reserved=0`,
+    `https://www.youtube.com/redirect?event=video_description&redir_token=x&q=${encoded}&v=abc`,
+    `https://duckduckgo.com/l/?uddg=${encoded}&rut=1`,
+    `www.printfriendly.com/print?url=${encoded}`,
+    `https://l.facebook.com/l.php?u=${encodeURIComponent(`https://www.google.com/url?q=${encoded}`)}`,
+  ]) {
+    assert.equal(normalizeRecipeUrl(link), target, link);
+  }
+
+  for (const link of [
+    'https://www.google.com/search?q=https://example.com/recipe',
+    'https://www.google.com/url?q=/search',
+    'https://example.com/url?q=https://other.example/recipe',
+    'https://notgoogle.com/url?q=https://example.com/',
+    'https://www.google.com/a/example.com/recipe',
+  ]) {
+    assert.equal(normalizeRecipeUrl(link), link);
+  }
+});
+
+test('normalizeRecipeUrl checks an unwrapped address like a typed one', () => {
+  for (const target of [
+    'http://127.0.0.1/secret',
+    'http://169.254.169.254/latest/meta-data/',
+    'http://localhost:3000/',
+    'http://[::1]/',
+    'https://user:pass@example.com/',
+    'https://www.google.com/url?q=http%3A%2F%2F10.0.0.1%2F',
+  ]) {
+    assert.equal(normalizeRecipeUrl(`https://www.google.com/url?q=${encodeURIComponent(target)}`), null, target);
+  }
+  assert.equal(normalizeRecipeUrl('https://www.google.com/amp/s/127.0.0.1/secret'), null);
+  assert.equal(
+    normalizeRecipeUrl('https://www.google.com/url?q=https%3A%2F%2Fexample.com%2F%1B%5D0%3Bspoofed%07pie'),
+    'https://example.com/%1B]0;spoofed%07pie',
+  );
+});
+
+test('normalizeRecipeUrl removes tracking and leaves the rest of the address alone', () => {
+  assert.equal(
+    normalizeRecipeUrl('https://example.com/?utm_source=ig&p=12&fbclid=abc&q=a%20b+c&UTM_medium=x#/recipe?utm_step=2'),
+    'https://example.com/?p=12&q=a%20b+c#/recipe?utm_step=2',
+  );
+  assert.equal(normalizeRecipeUrl('https://example.com/pie?gclid=1'), 'https://example.com/pie');
+  for (const kept of ['ref=home', 'si=abc', 'search_term=pie', 'unlocked_article_code=1.abc', 'gclid_page=2']) {
+    assert.equal(normalizeRecipeUrl(`https://example.com/pie?${kept}`), `https://example.com/pie?${kept}`);
+  }
+});
+
 test('normalizeRecipeUrl rejects invalid URLs', () => {
   assert.equal(normalizeRecipeUrl('not a url'), null);
 });

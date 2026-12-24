@@ -24,6 +24,7 @@ import {
   normalizeAiRecipe,
   parseAiRecipeResponse,
   scrapeRecipe,
+  tidyRecipeText,
 } from '../src/services/scraper.js';
 import { loadConfig } from '../src/utils/helpers.js';
 import {
@@ -103,6 +104,62 @@ test('findRecipeJson tolerates non-object JSON-LD and nested recipe nodes', () =
   assert.equal(recipe?.name, 'Nested Noodles');
 });
 
+test('findRecipeJson picks a complete recipe, and the first of several', () => {
+  const teaser = { '@type': 'Recipe', name: 'Teaser', url: 'https://example.com/pie', image: 'https://example.com/pie.jpg' };
+  const listOnly = { '@type': 'Recipe', name: 'List only', recipeIngredient: ['a', 'b', 'c', 'd', 'e'] };
+  const full = {
+    '@type': 'Recipe',
+    name: 'Full',
+    recipeIngredient: ['1 onion', '2 eggs'],
+    recipeInstructions: [{ '@type': 'HowToSection', itemListElement: [{ text: 'Chop.' }, { text: 'Fry.' }] }],
+  };
+  const short = { ...full, recipeInstructions: 'Chop and fry.' };
+  const pick = (...blocks: object[]) => findRecipeJson(blocks.map((block) => JSON.stringify(block)));
+
+  assert.equal(pick({ '@graph': [teaser, listOnly, full] })?.name, 'Full');
+  assert.equal(pick(full, { ...full, name: 'Same size' })?.name, 'Full');
+  assert.equal(pick(short, { ...full, name: 'Longer' })?.name, 'Full');
+  assert.deepEqual(pick(short, full), full);
+  assert.equal(pick(teaser, { ...teaser, name: 'Other teaser' })?.name, 'Teaser');
+});
+
+test('extractRecipeFromHtml picks the recipe named in the page titles over longer related ones', () => {
+  const block = (name: string, rows: number, steps = rows) => ({
+    '@type': 'Recipe',
+    name,
+    recipeIngredient: Array.from({ length: rows }, (_, index) => `${index + 1} eggs`),
+    recipeInstructions: Array.from({ length: steps }, (_, index) => ({ '@type': 'HowToStep', text: `Step ${index + 1}` })),
+  });
+  const pick = (head: string, ...graph: object[]) => extractRecipeFromHtml(
+    `<head>${head}<script type="application/ld+json">${JSON.stringify({ '@graph': graph })}</script></head>`,
+  );
+  const title = '<title>Easy White Cheese &amp; Garlic Pizzas Recipe | Yum</title>';
+  const main = block('Easy White Cheese &amp; Garlic Pizzas', 8);
+  const related = {
+    '@type': 'ItemList',
+    itemListElement: [block('Egg and Bacon Naan Pizzas', 15), block('Roasted Garlic', 11)]
+      .map((item, index) => ({ '@type': 'ListItem', position: index + 1, item })),
+  };
+  const name = 'Easy White Cheese & Garlic Pizzas';
+
+  assert.equal(pick(title, main, related)?.name, name);
+  assert.equal(pick('', main, related)?.name, name);
+  assert.equal(pick(title, related, main)?.name, name);
+  assert.equal(pick(title, block(main.name, 8, 0), related)?.name, name);
+  assert.equal(pick(title, block(main.name, 0), main, related)?.recipeIngredient?.length, 8);
+  assert.equal(pick(title, block(main.name, 0), related)?.name, 'Egg and Bacon Naan Pizzas');
+});
+
+test('findRecipeJson stays fast with many recipe blocks', () => {
+  const recipes = [
+    { '@type': 'Recipe', name: 'Soup', recipeIngredient: Array.from({ length: 20_000 }, () => 'salt'), recipeInstructions: 'Cook.' },
+    ...Array.from({ length: 20_000 }, () => ({ '@type': 'Recipe' })),
+  ];
+  const started = performance.now();
+  assert.equal(findRecipeJson([JSON.stringify(recipes)])?.name, 'Soup');
+  assert.ok(performance.now() - started < 3_000);
+});
+
 test('extractRecipeFromHtml returns a browser recipe when JSON-LD exists', () => {
   const recipe = extractRecipeFromHtml(`
     <html>
@@ -122,6 +179,34 @@ test('extractRecipeFromHtml returns a browser recipe when JSON-LD exists', () =>
   assert.equal(recipe?.name, 'Roast Potatoes');
   assert.equal(recipe?.source, 'browser');
   assert.deepEqual(recipe?.recipeIngredient, ['potatoes', 'salt']);
+});
+
+test('extractRecipeFromHtml finds the image of the recipe or of the page', () => {
+  const imageOf = (image: unknown, { head = '', graph = [] as object[], url = 'https://example.com/recipes/pie/' } = {}) => (
+    extractRecipeFromHtml(`<head>${head}<script type="application/ld+json">${JSON.stringify({
+      '@graph': [{ '@type': 'Recipe', name: 'Pie', image }, ...graph],
+    })}</script></head>`, url)?.imageUrl
+  );
+  const pie = 'https://example.com/pie.jpg';
+  const og = '<meta property="og:image" content="https://example.com/og.jpg?w=1&amp;h=2">';
+
+  assert.equal(imageOf(pie), pie);
+  assert.equal(imageOf(['/pie.jpg', 'https://example.com/pie-4x3.jpg']), pie);
+  assert.equal(imageOf({ '@type': 'ImageObject', '@id': '#a', url: pie, width: 1200 }), pie);
+  assert.equal(imageOf([{ '@type': 'ImageObject', contentUrl: pie }]), pie);
+  assert.equal(
+    imageOf({ '@id': 'https://example.com/#primaryimage' }, {
+      graph: [
+        { '@type': 'WebPage', primaryImageOfPage: { '@id': 'https://example.com/#primaryimage' } },
+        { '@type': 'ImageObject', '@id': 'https://example.com/#primaryimage', url: pie },
+      ],
+    }),
+    pie,
+  );
+  assert.equal(imageOf(undefined, { head: og }), 'https://example.com/og.jpg?w=1&h=2');
+  assert.equal(imageOf('data:image/png;base64,AAAA', { head: og }), 'https://example.com/og.jpg?w=1&h=2');
+  assert.equal(imageOf('http://127.0.0.1/pie.jpg'), undefined);
+  assert.equal(imageOf(undefined), undefined);
 });
 
 test('extractRecipeFromHtml accepts charset-qualified and commented JSON-LD blocks', () => {
@@ -146,6 +231,23 @@ test('extractRecipeFromHtml accepts charset-qualified and commented JSON-LD bloc
   assert.equal(recipe?.name, 'Commented Cake');
   assert.deepEqual(recipe?.recipeIngredient, ['1 cup flour']);
   assert.deepEqual(recipe?.recipeInstructions, ['Bake until done.']);
+});
+
+test('extractRecipeFromHtml reads JSON-LD inside CDATA and comment markers', () => {
+  const recipe = '{"@type":"Recipe","name":"Wrapped [v2] Cake","recipeIngredient":["1 cup flour"]}';
+  for (const script of [
+    `//<![CDATA[ ${recipe} //]]>`,
+    `\n//<![CDATA[\n${recipe}\n//]]>\n`,
+    `<![CDATA[[${recipe}]]]>`,
+    `/*<![CDATA[*/ ${recipe} /*]]>*/`,
+    `<!--//--><![CDATA[//><!--\n${recipe}\n//--><!]]>`,
+    `/* recipe */\n${recipe}\n/* end */`,
+    `<!-- ${recipe} -->`,
+    `// recipe\n${recipe}`,
+  ]) {
+    const html = `<script type="application/ld+json">${script}</script>`;
+    assert.equal(extractRecipeFromHtml(html)?.name, 'Wrapped [v2] Cake', script);
+  }
 });
 
 test('extractRecipeFromHtml normalizes encoded schema text', () => {
@@ -178,6 +280,42 @@ test('extractRecipeFromHtml normalizes encoded schema text', () => {
     "Don't overmix the guacamole.",
     { itemListElement: [{ text: 'Fold in cilantro.' }] },
   ]);
+});
+
+test('tidyRecipeText removes plugin leftovers and leaves ordinary text alone', () => {
+  for (const [text, tidy] of [
+    ['Chicken Tikka ((Classic))', 'Chicken Tikka (Classic)'],
+    ['🧈 1/2 cup butter ((100g), room temperature)', '🧈 1/2 cup butter (100g), room temperature'],
+    ['1 cup milk (whole))', '1 cup milk (whole)'],
+    ['1 cup milk ((whole)', '1 cup milk (whole)'],
+    ['1 onion (, divided)', '1 onion (divided)'],
+    ['6 cloves garlic (((minced)))', '6 cloves garlic (minced)'],
+    ['2x - 1 cup cream', '1 cup cream'],
+    ['Whisk.\n 1x – Add 1 cup milk (3x - 700 ml).', 'Whisk. Add 1 cup milk (700 ml).'],
+  ]) {
+    assert.equal(tidyRecipeText(text!), tidy);
+  }
+
+  for (const text of [
+    '1) Mix. 2) Bake.',
+    ') Mix.',
+    'Enjoy :)',
+    'Enjoy :))',
+    '2x-4 inch strip',
+    '2x 400g tins tomatoes',
+    'Fold 2x - then rest',
+    '1 cup nuts (almonds (or pecans))',
+  ]) {
+    assert.equal(tidyRecipeText(text), text);
+  }
+});
+
+test('tidyRecipeText stays fast on long runs of one character', () => {
+  const started = performance.now();
+  for (const run of ['\n', '\r', '\u2028', '\u2029', ' ', '(', ')', '(,', '( ', '1x - ', '\n1x']) {
+    tidyRecipeText(`a${run.repeat(100_000)}b`);
+  }
+  assert.ok(performance.now() - started < 3_000);
 });
 
 test('extractRecipeFromHtml strips terminal escape sequences from schema text', () => {
@@ -275,7 +413,7 @@ test('normalizeAiRecipe keeps only supported recipe fields', () => {
     prepTime: 15,
     cookTime: 0,
     totalTime: 15,
-    servings: 4,
+    servings: 0,
     recipeIngredient: ['1 onion', '2 tbsp oil'],
     recipeInstructions: [{ itemListElement: [{ text: 'Saute the onion.' }, { text: 'Add the spices.' }] }],
     nutrition: null,
@@ -306,6 +444,140 @@ test('normalizeAiRecipe handles human-readable times and numeric nutrition', () 
     sugarContent: null,
     sodiumContent: null,
   });
+});
+
+/** The markup WP Recipe Maker puts around an ingredient. */
+const wprmGroup = (name: string, ...items: string[]) => `
+  <div class="wprm-recipe-ingredient-group">
+    ${name && `<h4 class="wprm-recipe-group-name wprm-recipe-ingredient-group-name">${name}</h4>`}
+    <ul class="wprm-recipe-ingredients">${items.map((item) => `
+      <li class="wprm-recipe-ingredient" data-uid="0"><span class="wprm-checkbox-container"><input type="checkbox"><label><span class="sr-only">▢ </span></label></span>${item}</li>`).join('')}
+    </ul>
+  </div>`;
+const wprmCard = (...groups: string[]) => `<div class="wprm-recipe-container">
+  <div class="wprm-recipe-ingredients-container"><h3 class="wprm-recipe-header">Ingredients</h3>${groups.join('')}</div></div>`;
+
+test('extractRecipeFromHtml keeps the yield in words and the video of the recipe', () => {
+  const extract = (fields: object, ...graph: object[]) => {
+    const script = JSON.stringify({ '@graph': [{ '@type': 'Recipe', name: 'Muffins', ...fields }, ...graph] });
+    return extractRecipeFromHtml(`<script type="application/ld+json">${script}</script>`, 'https://example.com/muffins');
+  };
+  const yieldOf = (recipeYield: unknown) => extract({ recipeYield })?.yieldText;
+
+  assert.equal(yieldOf(['12', '12 muffins']), '12 muffins');
+  assert.equal(yieldOf('one 9-inch tart'), 'one 9-inch tart');
+  assert.equal(yieldOf(['one 9-inch tart', '8 servings']), '8 servings');
+  assert.equal(yieldOf({ '@type': 'QuantitativeValue', value: 6, unitText: 'jars' }), '6 jars');
+  assert.equal(yieldOf(['4']), undefined);
+  assert.equal(yieldOf('1200 x 800'), undefined);
+
+  const video = {
+    '@type': 'VideoObject',
+    '@id': 'https://example.com/#video',
+    name: 'How to make muffins',
+    thumbnailUrl: ['https://example.com/thumb.jpg'],
+    contentUrl: 'http://192.168.1.2/muffins.mp4',
+    embedUrl: 'https://www.youtube.com/embed/abc123?feature=oembed',
+    duration: 'PT2M',
+  };
+  const expected = {
+    name: 'How to make muffins',
+    description: null,
+    url: null,
+    contentUrl: null,
+    embedUrl: 'https://www.youtube.com/embed/abc123?feature=oembed',
+    thumbnailUrl: 'https://example.com/thumb.jpg',
+    duration: 'PT2M',
+    uploadDate: null,
+  };
+  assert.deepEqual(extract({ video: [video] })?.video, expected);
+  assert.deepEqual(extract({ video: { '@id': video['@id'] } }, video)?.video, expected);
+  assert.equal(extract({}, video)?.video, undefined);
+});
+
+test('ingredient sections attach only when every row of the page list matches', () => {
+  const recipeIngredient = ['1/2 cup butter (softened)', '2 eggs', '1 cup sugar'];
+  const sectionsOf = (body: string) => {
+    const script = JSON.stringify({ '@type': 'Recipe', name: 'Cake', recipeIngredient });
+    const recipe = extractRecipeFromHtml(`<script type="application/ld+json">${script}</script>${body}`);
+    return recipe?.ingredientRowSections;
+  };
+  const butter = '<span class="wprm-recipe-ingredient-amount">½</span> <span>cup</span> <span>(113 g)</span> <span>butter</span> <span>(softened)</span>';
+
+  assert.deepEqual(
+    sectionsOf(wprmCard(wprmGroup('Other cake', '1 egg')) + wprmCard(wprmGroup('', butter), wprmGroup('For the icing:', '2 eggs', '1 cup sugar'))),
+    [undefined, 'For the icing', 'For the icing'],
+  );
+  assert.deepEqual(
+    sectionsOf(`<div class="tasty-recipes-ingredients"><h3>Ingredients</h3><div class="tasty-recipes-ingredients-body">
+      <p><strong>Batter</strong></p><ul><li>½ cup butter (softened)</li><li>2 eggs</li></ul>
+      <h4>Icing</h4><ul><li>1 cup sugar</li></ul></div></div>`),
+    ['Batter', 'Batter', 'Icing'],
+  );
+  assert.equal(sectionsOf(wprmCard(wprmGroup('Batter', butter, '2 eggs'))), undefined);
+  assert.equal(sectionsOf(wprmCard(wprmGroup('Batter', '1 cup sugar', '2 eggs'), wprmGroup('Icing', butter))), undefined);
+});
+
+test('extractRecipeFromHtml stays fast on nested lists and repeated ids', () => {
+  const depth = 2_000;
+  const script = JSON.stringify([
+    { '@type': 'Recipe', name: 'Soup', recipeIngredient: ['salt'], recipeInstructions: 'Cook.' },
+    Object.fromEntries([['@id', '#a'], ...Array.from({ length: 10_000 }, (_, index) => [`key${index}`, 1])]),
+    ...Array.from({ length: 10_000 }, () => ({ '@id': '#a', name: 'a' })),
+  ]);
+  const html = `<script type="application/ld+json">${script}</script>
+    ${'<div class="tasty-recipes-ingredients">'.repeat(depth)}<ul>${'<li>salt</li>'.repeat(depth)}</ul>${'</div>'.repeat(depth)}`;
+  const started = performance.now();
+  assert.equal(extractRecipeFromHtml(html)?.name, 'Soup');
+  assert.ok(performance.now() - started < 3_000);
+});
+
+test('only a HowToSection makes a step section', () => {
+  const script = JSON.stringify({
+    '@type': 'Recipe',
+    name: 'Pie',
+    recipeInstructions: [
+      { '@type': 'HowToSection', name: 'Dough:', itemListElement: [{ '@type': 'HowToStep', name: 'Mix it', text: 'Mix.' }, 'Rest.'] },
+      { '@type': 'HowToStep', name: 'Bake it', text: 'Bake for an hour.' },
+      { '@type': 'HowToStep', name: 'Serve it', itemListElement: [{ '@type': 'HowToDirection', text: 'Slice.' }] },
+    ],
+  });
+  const recipe = extractRecipeFromHtml(`<script type="application/ld+json">${script}</script>`);
+
+  assert.deepEqual(recipe?.recipeInstructions, [
+    { section: 'Dough', itemListElement: [{ text: 'Mix.' }, { text: 'Rest.' }] },
+    { text: 'Bake for an hour.' },
+    { itemListElement: [{ text: 'Slice.' }] },
+  ]);
+  assert.deepEqual(recipe?.instructionSections, ['Dough']);
+});
+
+test('servings come from counts, never from sizes or guesses', () => {
+  const cases: Array<[unknown, number]> = [
+    [['4', '4 servings'], 4],
+    [2.5, 2.5],
+    ['2.5 loaves', 2.5],
+    ['12 muffins', 12],
+    ['8 slices', 8],
+    ['1 loaf', 1],
+    ['Serves 4-6', 4],
+    ['1 9-inch pie', 1],
+    ['16 (2-inch) squares', 16],
+    ['8x8-inch pan, 16 squares', 16],
+    [['one 9-inch tart', '8 servings'], 8],
+    [{ '@type': 'QuantitativeValue', value: 6, unitText: 'servings' }, 6],
+    ['one 9-inch tart', 0],
+    ['one 9 1/2" tart', 0],
+    ['One 9- by 13-inch cake', 0],
+    ['1200 x 800', 0],
+    ['900 g', 0],
+    [undefined, 0],
+  ];
+  for (const [recipeYield, servings] of cases) {
+    const script = JSON.stringify({ '@type': 'Recipe', name: 'Yield', recipeYield });
+    const recipe = extractRecipeFromHtml(`<script type="application/ld+json">${script}</script>`);
+    assert.equal(recipe?.servings, servings, JSON.stringify(recipeYield));
+  }
 });
 
 test('containsBrowserChallenge detects Cloudflare challenge markup', () => {
@@ -428,6 +700,31 @@ test('parseAiRecipeResponse tolerates unknown extra keys from model drift', () =
   );
 
   assert.equal((parsed as { name: string }).name, 'Cookies');
+});
+
+test('an AI answer may be null in every field', () => {
+  const recipe = normalizeAiRecipe(parseAiRecipeResponse(JSON.stringify({
+    name: 'Simple Toast',
+    description: null,
+    prepTime: null,
+    cookTime: null,
+    totalTime: null,
+    servings: null,
+    recipeIngredient: null,
+    recipeInstructions: [
+      { text: 'Toast the bread.', itemListElement: null },
+      { text: null, itemListElement: [{ text: 'Spread the butter.' }, { text: null }] },
+    ],
+    nutrition: null,
+  })));
+
+  assert.equal(recipe.description, undefined);
+  assert.equal(recipe.prepTime, 0);
+  assert.equal(recipe.recipeIngredient, undefined);
+  assert.deepEqual(recipe.recipeInstructions, [
+    { text: 'Toast the bread.' },
+    { itemListElement: [{ text: 'Spread the butter.' }] },
+  ]);
 });
 
 test('createOpenAIClient pins baseURL to OpenAI API even when OPENAI_BASE_URL is set', () => {
@@ -726,7 +1023,7 @@ test('scrapeRecipe rethrows UnsafeRedirectError on 302 redirect to 127.0.0.1 wit
     );
 
     // Keep an installed Chrome from loading the page, so scrapeRecipe uses the
-    // fallback fetchAiSource path. Only the browser proxy passes a lookup function.
+    // fallback fetchPageHtml path. Only the browser proxy passes a lookup function.
     const realConnect = net.connect.bind(net) as (...args: unknown[]) => net.Socket;
     t.mock.method(net, 'connect', (options: net.TcpNetConnectOpts, ...rest: unknown[]) => (
       options.lookup ? new net.Socket().destroy(new Error('offline')) : realConnect(options, ...rest)
@@ -821,7 +1118,7 @@ async function scrapeWithFakeOpenAI(
       res.statusCode = 200;
       res.rawHeaders = ['content-type', 'text/html'];
       callback?.(res);
-      (res as unknown as PassThrough).end('<html>Grandma soup, no schema</html>');
+      (res as unknown as PassThrough).end('<html><meta property="og:image" content="/soup.jpg">Grandma soup, no schema</html>');
       return req;
     }) as http.ClientRequest['end'];
     req.destroy = (() => req) as http.ClientRequest['destroy'];
@@ -853,7 +1150,7 @@ for (const empty of [false, true]) {
     });
 
     const { name, prepTime, servings, recipeIngredient, recipeInstructions, nutrition } = await recipe;
-    assert.deepEqual({ name, prepTime, servings }, { name: 'filled', prepTime: 7, servings: 7 });
+    assert.deepEqual({ name, prepTime, servings }, { name: 'filled', prepTime: 7, servings: empty ? 0 : 7 });
     assert.deepEqual(recipeIngredient, empty ? undefined : ['filled']);
     assert.deepEqual(recipeInstructions, empty ? undefined : ['filled']);
     assert.equal(nutrition?.sodiumContent, empty ? undefined : 'filled');
@@ -871,7 +1168,8 @@ for (const [label, error] of [
         : completion('```json\n{"name":"Grandma soup","recipeIngredient":["1 onion"]}\n```')
     ));
 
-    assert.equal((await recipe).name, 'Grandma soup');
+    const { name, imageUrl } = await recipe;
+    assert.deepEqual({ name, imageUrl }, { name: 'Grandma soup', imageUrl: 'http://recipe.example.test/soup.jpg' });
     assert.equal(requests.length, 2);
     assert.deepEqual(requests[1].messages, requests[0].messages);
   });

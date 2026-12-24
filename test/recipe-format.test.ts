@@ -122,6 +122,54 @@ test('fromMcpRecipeDetail reports the servings its ingredient amounts are for', 
   assert.match(formatRecipeMarkdown(recipe), /## My notes\n\nLess salt/);
 });
 
+test('sections show above their own rows, and section names alone attach to nothing', () => {
+  const payload = {
+    id: 'e1', title: 'Tart', prepTime: 0, cookTime: 0, totalTime: 0, servings: null, createdAt: '2026-01-01T00:00:00.000Z',
+    ingredients: [
+      { id: 'i1', text: '1 cup flour', checked: false, section: 'Crust' },
+      { id: 'i2', text: '1 stick butter', checked: false, section: 'Crust' },
+      { id: 'i3', text: 'Cream, to serve', checked: false },
+    ],
+    instructions: [
+      { id: 's1', step: 1, text: 'Heat the oven.' },
+      { id: 's2', step: 2, text: 'Rub in the butter.', section: 'Crust' },
+    ],
+    // As many names as steps, but not one name per step.
+    ingredientSections: ['Crust'],
+    instructionSections: ['Crust', 'Filling'],
+  };
+  const recipe = fromEphemeralRecipe(payload);
+
+  assert.match(formatRecipeMarkdown(recipe), new RegExp([
+    '## Ingredients', '', '### Crust', '', '- \\[ \\] 1 cup flour', '- \\[ \\] 1 stick butter', '',
+    '### Other', '', '- \\[ \\] Cream, to serve', '',
+    '## Instructions', '', '1\\. Heat the oven\\.', '', '### Crust', '', '2\\. Rub in the butter\\.', '',
+  ].join('\\n')));
+  const json = JSON.parse(formatRecipeJson(recipe));
+  assert.deepEqual(json.ingredients.map((item: { section: string | null }) => item.section), ['Crust', 'Crust', null]);
+  assert.deepEqual(json.instructions[1], { id: 'step-2', step: 2, text: 'Rub in the butter.', section: 'Crust' });
+  assert.deepEqual(json.instructionSections, ['Crust', 'Filling']);
+
+  const namesOnly = fromEphemeralRecipe({
+    ...payload,
+    ingredients: payload.ingredients.map(({ section: _section, ...item }) => item),
+    instructions: payload.instructions.map(({ section: _section, ...step }) => step),
+  });
+  assert.doesNotMatch(formatRecipeMarkdown(namesOnly), /###/);
+});
+
+test('Markdown gives servings and yield when they say different things', () => {
+  const yieldOf = (servings: number, yieldText?: string) => formatRecipeMarkdown({
+    name: 'Pie', prepTime: 0, cookTime: 0, totalTime: 0, servings, yieldText, source: 'browser',
+  }).match(/- \*\*(?:Servings|Yield):.*/g) ?? [];
+
+  assert.deepEqual(yieldOf(20, '2 pies'), ['- **Servings:** 20', '- **Yield:** 2 pies']);
+  assert.deepEqual(yieldOf(12, '1 9x13-inch cake'), ['- **Servings:** 12', '- **Yield:** 1 9x13-inch cake']);
+  assert.deepEqual(yieldOf(12, '12 muffins'), ['- **Yield:** 12 muffins']);
+  assert.deepEqual(yieldOf(0, 'one 9-inch tart'), ['- **Yield:** one 9-inch tart']);
+  assert.deepEqual(yieldOf(8), ['- **Servings:** 8']);
+});
+
 test('exportRecipeMarkdown never replaces an existing file', () => {
   const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'parsely-export-')));
   const previousCwd = process.cwd();

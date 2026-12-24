@@ -106,6 +106,48 @@ export function sanitizeSingleLineInput(input: string): string {
   return input.replace(/[\r\n]+/g, '');
 }
 
+/** Redirect and reader links that carry the real address in a parameter. */
+const LINK_WRAPPERS: ReadonlyArray<{ host: RegExp; path: RegExp; params: string[] }> = [
+  { host: /^(?:www\.)?google\.(?:[a-z]{2,3}|com?\.[a-z]{2})$/, path: /^\/url$/, params: ['q', 'url'] },
+  { host: /^(?:(?:l|lm|m|www)\.)?facebook\.com$/, path: /^\/l\.php$/, params: ['u'] },
+  { host: /^l\.instagram\.com$/, path: /^\/$/, params: ['u'] },
+  { host: /^(?:.+\.)?safelinks\.protection\.outlook\.com$/, path: /^\//, params: ['url'] },
+  { host: /^(?:www\.|m\.)?youtube\.com$/, path: /^\/redirect$/, params: ['q'] },
+  { host: /^(?:www\.)?duckduckgo\.com$/, path: /^\/l\/?$/, params: ['uddg'] },
+  { host: /^(?:www\.)?(?:printfriendly|justtherecipe)\.com$/, path: /^\//, params: ['url'] },
+];
+
+/** AMP links carry the real address in the path, with `s/` for HTTPS. */
+const AMP_LINK =
+  /^https?:\/\/(?:(?:www\.)?google\.(?:[a-z]{2,3}|com?\.[a-z]{2})\/amp|(?:[^/]+\.)?cdn\.ampproject\.org\/[acv])\/(s\/)?([^/?#]+\.[^/?#]+(?:[/?].*)?)$/;
+
+const MAX_UNWRAPS = 5;
+
+function unwrapLink(url: string): string | null {
+  const { href, hostname, pathname, searchParams } = new URL(url);
+
+  const amp = href.match(AMP_LINK);
+  if (amp) return `${amp[1] ? 'https' : 'http'}://${amp[2]}`;
+
+  const wrapper = LINK_WRAPPERS.find(({ host, path }) => host.test(hostname) && path.test(pathname));
+  return wrapper?.params
+    .map((param) => searchParams.get(param)?.trim() ?? '')
+    .find((target) => /^https?:\/\//i.test(target)) ?? null;
+}
+
+/** Only parameters that never change the page. Others, such as `ref` or `si`, can. */
+const TRACKING_PARAM =
+  /^(?:utm_\w+|fbclid|gclid|gbraid|wbraid|dclid|msclkid|yclid|ttclid|twclid|igshid|igsh|mibextid|mc_cid|mc_eid|srsltid|_hsenc|_hsmi)(?:=|$)/i;
+
+function stripTracking(url: string): string {
+  const [address = '', ...fragment] = url.split('#');
+  const [page, ...query] = address.split('?');
+  if (query.length === 0) return url;
+
+  const kept = query.join('?').split('&').filter((param) => !TRACKING_PARAM.test(param)).join('&');
+  return [kept ? `${page}?${kept}` : page, ...fragment].join('#');
+}
+
 export function normalizeRecipeUrl(input: string): string | null {
   const trimmed = input.trim();
   if (!trimmed) return null;
@@ -129,8 +171,18 @@ export function normalizeRecipeUrl(input: string): string | null {
     return null;
   }
 
-  const url = /^https?:\/\//.test(trimmed) ? trimmed : `https://${trimmed}`;
-  return isValidUrl(url) ? url : null;
+  let url = /^https?:\/\//i.test(trimmed)
+    ? trimmed.replace(/^https?/i, (scheme) => scheme.toLowerCase())
+    : `https://${trimmed}`;
+
+  for (let unwraps = 0; ; unwraps += 1) {
+    // An unwrapped address gets the same check as a typed one.
+    if (!isValidUrl(url)) return null;
+    const target = unwraps < MAX_UNWRAPS ? unwrapLink(url) : null;
+    if (!target) return stripTracking(url);
+    // Encodes the control characters that decoding the parameter may have revealed.
+    url = URL.parse(target)?.href ?? '';
+  }
 }
 
 export function getUrlHost(url?: string): string {
