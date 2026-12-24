@@ -28,8 +28,8 @@ export interface EphemeralRecipePayload {
   cookTime: number;
   totalTime: number;
   servings: number | null;
-  ingredients: Array<{ id: string; text: string; checked: boolean }>;
-  instructions: Array<{ id: string; step: number; text: string }>;
+  ingredients: Array<{ id: string; text: string; checked: boolean; section?: string }>;
+  instructions: Array<{ id: string; step: number; text: string; section?: string }>;
   originalUrl?: string | null;
   imageUrl?: string | null;
   nutrition?: {
@@ -82,8 +82,8 @@ export interface CookbookRecipeDetail extends CookbookRecipeSummary {
   prepTimeMinutes: number | null;
   cookTimeMinutes: number | null;
   servings: number | null;
-  ingredients: Array<{ id: string; text: string; checked: boolean }>;
-  instructions: Array<{ id: string; step: number; text: string }>;
+  ingredients: Array<{ id: string; text: string; checked: boolean; section?: string }>;
+  instructions: Array<{ id: string; step: number; text: string; section?: string }>;
   nutrition: {
     calories?: string;
     fatContent?: string;

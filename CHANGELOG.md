@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - `imageUrl` in the JSON output of recipes parsed on your machine.
+- Ingredient and step sections in the recipe view and in Markdown, and a `section` field on each ingredient and instruction in JSON.
 
 ### Changed
 - The OpenAI fallback reads the text of the page, its titles and descriptions, and its recipe data, instead of the first 120,000 characters of HTML.

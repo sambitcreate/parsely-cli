@@ -43,6 +43,18 @@ test('recipe view shows servings only when they are known', () => {
   assert.doesNotMatch(renderCard({ ...baseRecipe, servings: 0, source: 'cloud' }), /Servings/);
 });
 
+test('both recipe layouts show sections above their rows', () => {
+  const recipe: Recipe = {
+    ...baseRecipe,
+    ingredientRowSections: [undefined, 'Sauce'],
+    recipeInstructions: ['Boil pasta.', { section: 'Sauce', itemListElement: [{ text: 'Simmer.' }] }],
+  };
+  const wide = renderCard(recipe);
+  assert.match(wide, /□ pasta[^]*Sauce[^]*□ tomatoes/);
+  assert.match(wide, /01 +Boil pasta\.[^]*Sauce[^]*02 +Simmer\./);
+  assert.match(renderCard(recipe, 80, 40), /□ pasta\s+→ Sauce\s+□ tomatoes[^]*01 Boil pasta\.\s+→ Sauce\s+02 Simmer\./);
+});
+
 test('landing layout never allocates controls wider than available width', () => {
   for (const width of [24, 30, 36, 44, 80, 120]) {
     const layout = getLandingLayout(width, 72);

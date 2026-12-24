@@ -4,6 +4,7 @@ import BigText from 'ink-big-text';
 import { theme } from '../theme.js';
 import { buildOccurrenceKeys, formatMinutes, getUrlHost } from '../utils/helpers.js';
 import { wrapText } from '../utils/text-layout.js';
+import { ingredientRows, instructionRows, type RecipeRow } from '../services/recipe-format.js';
 import type { Recipe } from '../services/scraper.js';
 
 export interface RecipeActionNotice {
@@ -19,33 +20,7 @@ interface RecipeCardProps {
   actionNotice?: RecipeActionNotice | null;
 }
 
-function extractInstructions(recipe: Recipe): string[] {
-  const raw = recipe.recipeInstructions;
-  if (!raw) return [];
-
-  const steps: string[] = [];
-  if (Array.isArray(raw)) {
-    for (const step of raw) {
-      if (typeof step === 'string') {
-        steps.push(step);
-      } else if (typeof step === 'object' && step !== null) {
-        if ('text' in step && step.text) {
-          steps.push(step.text);
-        }
-
-        if ('itemListElement' in step && Array.isArray(step.itemListElement)) {
-          for (const sub of step.itemListElement) {
-            if (sub.text) steps.push(sub.text);
-          }
-        }
-      }
-    }
-  } else {
-    steps.push(String(raw));
-  }
-
-  return steps;
-}
+const SECTION_MARKER = `${theme.symbols.arrow} `;
 
 function formatTimeValue(minutes: number): string {
   if (minutes <= 0) return 'Not listed';
@@ -86,6 +61,10 @@ function estimateWrappedLines(items: string[], width: number, initialIndent = ''
   );
 }
 
+function countHeadingLines(rows: RecipeRow[], width: number): number {
+  return rows.reduce((total, row) => total + (row.heading ? wrapText(row.heading, width).length : 0), 0);
+}
+
 export function shouldUseCompactRecipeLayout({
   width,
   height,
@@ -118,8 +97,10 @@ export function shouldUseCompactRecipeLayout({
     : 0;
   const sidebarLines = wide ? Math.max(0, 11 + nutritionLines) : 11 + nutritionLines;
   const contentLines = Math.max(
-    estimateWrappedLines(ingredients, Math.max(12, ingredientWidth), '□ ', '  '),
-    estimateWrappedLines(instructions, Math.max(12, instructionWidth), '00 ', '   '),
+    estimateWrappedLines(ingredients, Math.max(12, ingredientWidth), '□ ', '  ')
+      + countHeadingLines(ingredientRows(recipe), Math.max(12, ingredientWidth)),
+    estimateWrappedLines(instructions, Math.max(12, instructionWidth), '00 ', '   ')
+      + countHeadingLines(instructionRows(recipe), Math.max(12, instructionWidth)),
     wide ? sidebarLines : 0,
   );
   const stackedSidebarLines = wide ? 0 : sidebarLines;
@@ -204,10 +185,14 @@ function buildCompactBodyLines(
   sourceHost: string,
   sourceLabel: string,
   contentWidth: number,
-  ingredients: string[],
-  instructions: string[],
+  ingredients: RecipeRow[],
+  instructions: RecipeRow[],
 ): string[] {
   const lines: string[] = [];
+  const pushRow = ({ text, heading }: RecipeRow, marker: string, indent: string) => {
+    if (heading) lines.push(...wrapText(heading, contentWidth, SECTION_MARKER));
+    lines.push(...wrapText(text, contentWidth, marker, indent), '');
+  };
 
   lines.push('Ingredients');
   lines.push(buildRule(contentWidth, contentWidth));
@@ -216,10 +201,7 @@ function buildCompactBodyLines(
   if (ingredients.length === 0) {
     lines.push('No ingredients were detected.');
   } else {
-    for (const ingredient of ingredients) {
-      lines.push(...wrapText(ingredient, contentWidth, '□ ', '  '));
-      lines.push('');
-    }
+    for (const ingredient of ingredients) pushRow(ingredient, '□ ', '  ');
   }
 
   lines.push('Instructions');
@@ -230,9 +212,7 @@ function buildCompactBodyLines(
     lines.push('No instructions were detected.');
   } else {
     instructions.forEach((step, index) => {
-      const marker = `${String(index + 1).padStart(2, '0')} `;
-      lines.push(...wrapText(step, contentWidth, marker, '   '));
-      lines.push('');
+      pushRow(step, `${String(index + 1).padStart(2, '0')} `, '   ');
     });
   }
 
@@ -295,18 +275,20 @@ function getNoticeColor(tone: RecipeActionNotice['tone']): string {
 
 export function RecipeCard({ recipe, width, height, sourceUrl, actionNotice }: RecipeCardProps) {
   const [scrollOffset, setScrollOffset] = useState(0);
-  const instructions = extractInstructions(recipe);
-  const ingredients = recipe.recipeIngredient ?? [];
-  const ingredientKeys = buildOccurrenceKeys(ingredients);
-  const instructionKeys = buildOccurrenceKeys(instructions);
+  const instructions = instructionRows(recipe);
+  const ingredients = ingredientRows(recipe);
+  const instructionTexts = instructions.map((step) => step.text);
+  const ingredientTexts = ingredients.map((item) => item.text);
+  const ingredientKeys = buildOccurrenceKeys(ingredientTexts);
+  const instructionKeys = buildOccurrenceKeys(instructionTexts);
   const sourceHost = getUrlHost(sourceUrl) || (recipe.isPrivate ? 'private capture' : 'original page');
   const sourceLabel = getSourceLabel(recipe.source);
   const constrained = shouldUseCompactRecipeLayout({
     width,
     height,
     recipe,
-    ingredients,
-    instructions,
+    ingredients: ingredientTexts,
+    instructions: instructionTexts,
   });
 
   const compactContentWidth = Math.max(12, width - 4);
@@ -407,7 +389,7 @@ export function RecipeCard({ recipe, width, height, sourceUrl, actionNotice }: R
               return <Text key={bodyKey}> </Text>;
             }
 
-            const heading = trimmed === 'Ingredients' || trimmed === 'Instructions';
+            const heading = trimmed === 'Ingredients' || trimmed === 'Instructions' || line.startsWith(SECTION_MARKER);
             const rule = trimmed === buildRule(compactContentWidth, compactContentWidth);
 
             return (
@@ -537,14 +519,21 @@ export function RecipeCard({ recipe, width, height, sourceUrl, actionNotice }: R
               <Box flexDirection="column" width={splitContent ? '38%' : '100%'}>
                 {ingredients.length > 0 ? (
                   ingredients.map((item, index) => (
-                    <Box key={ingredientKeys[index]} marginBottom={1}>
-                      <Text color={theme.colors.recipeBorder} bold>
-                        □
-                      </Text>
-                      <Text color={theme.colors.recipeText}> </Text>
-                      <Text color={theme.colors.recipeText} bold wrap="wrap">
-                        {item}
-                      </Text>
+                    <Box key={ingredientKeys[index]} marginBottom={1} flexDirection="column">
+                      {item.heading && (
+                        <Text color={theme.colors.recipeMuted} bold wrap="wrap">
+                          {item.heading}
+                        </Text>
+                      )}
+                      <Box>
+                        <Text color={theme.colors.recipeBorder} bold>
+                          □
+                        </Text>
+                        <Text color={theme.colors.recipeText}> </Text>
+                        <Text color={theme.colors.recipeText} bold wrap="wrap">
+                          {item.text}
+                        </Text>
+                      </Box>
                     </Box>
                   ))
                 ) : (
@@ -557,15 +546,22 @@ export function RecipeCard({ recipe, width, height, sourceUrl, actionNotice }: R
               <Box flexDirection="column" width={splitContent ? '62%' : '100%'}>
                 {instructions.length > 0 ? (
                   instructions.map((step, index) => (
-                    <Box key={instructionKeys[index]} marginBottom={1} flexDirection="row">
-                      <Box width={4}>
-                        <Text color={theme.colors.recipeBorder} bold>
-                          {String(index + 1).padStart(2, '0')}
+                    <Box key={instructionKeys[index]} marginBottom={1} flexDirection="column">
+                      {step.heading && (
+                        <Text color={theme.colors.recipeMuted} bold wrap="wrap">
+                          {step.heading}
+                        </Text>
+                      )}
+                      <Box>
+                        <Box width={4}>
+                          <Text color={theme.colors.recipeBorder} bold>
+                            {String(index + 1).padStart(2, '0')}
+                          </Text>
+                        </Box>
+                        <Text color={theme.colors.recipeSubtle} wrap="wrap">
+                          {step.text}
                         </Text>
                       </Box>
-                      <Text color={theme.colors.recipeSubtle} wrap="wrap">
-                        {step}
-                      </Text>
                     </Box>
                   ))
                 ) : (

@@ -409,6 +409,74 @@ test('normalizeAiRecipe handles human-readable times and numeric nutrition', () 
   });
 });
 
+/** The markup WP Recipe Maker puts around an ingredient. */
+const wprmGroup = (name: string, ...items: string[]) => `
+  <div class="wprm-recipe-ingredient-group">
+    ${name && `<h4 class="wprm-recipe-group-name wprm-recipe-ingredient-group-name">${name}</h4>`}
+    <ul class="wprm-recipe-ingredients">${items.map((item) => `
+      <li class="wprm-recipe-ingredient" data-uid="0"><span class="wprm-checkbox-container"><input type="checkbox"><label><span class="sr-only">▢ </span></label></span>${item}</li>`).join('')}
+    </ul>
+  </div>`;
+const wprmCard = (...groups: string[]) => `<div class="wprm-recipe-container">
+  <div class="wprm-recipe-ingredients-container"><h3 class="wprm-recipe-header">Ingredients</h3>${groups.join('')}</div></div>`;
+
+test('ingredient sections attach only when every row of the page list matches', () => {
+  const recipeIngredient = ['1/2 cup butter (softened)', '2 eggs', '1 cup sugar'];
+  const sectionsOf = (body: string) => {
+    const script = JSON.stringify({ '@type': 'Recipe', name: 'Cake', recipeIngredient });
+    const recipe = extractRecipeFromHtml(`<script type="application/ld+json">${script}</script>${body}`);
+    return recipe?.ingredientRowSections;
+  };
+  const butter = '<span class="wprm-recipe-ingredient-amount">½</span> <span>cup</span> <span>(113 g)</span> <span>butter</span> <span>(softened)</span>';
+
+  assert.deepEqual(
+    sectionsOf(wprmCard(wprmGroup('Other cake', '1 egg')) + wprmCard(wprmGroup('', butter), wprmGroup('For the icing:', '2 eggs', '1 cup sugar'))),
+    [undefined, 'For the icing', 'For the icing'],
+  );
+  assert.deepEqual(
+    sectionsOf(`<div class="tasty-recipes-ingredients"><h3>Ingredients</h3><div class="tasty-recipes-ingredients-body">
+      <p><strong>Batter</strong></p><ul><li>½ cup butter (softened)</li><li>2 eggs</li></ul>
+      <h4>Icing</h4><ul><li>1 cup sugar</li></ul></div></div>`),
+    ['Batter', 'Batter', 'Icing'],
+  );
+  assert.equal(sectionsOf(wprmCard(wprmGroup('Batter', butter, '2 eggs'))), undefined);
+  assert.equal(sectionsOf(wprmCard(wprmGroup('Batter', '1 cup sugar', '2 eggs'), wprmGroup('Icing', butter))), undefined);
+});
+
+test('extractRecipeFromHtml stays fast on nested lists and repeated ids', () => {
+  const depth = 2_000;
+  const script = JSON.stringify([
+    { '@type': 'Recipe', name: 'Soup', recipeIngredient: ['salt'], recipeInstructions: 'Cook.' },
+    Object.fromEntries([['@id', '#a'], ...Array.from({ length: 10_000 }, (_, index) => [`key${index}`, 1])]),
+    ...Array.from({ length: 10_000 }, () => ({ '@id': '#a', name: 'a' })),
+  ]);
+  const html = `<script type="application/ld+json">${script}</script>
+    ${'<div class="tasty-recipes-ingredients">'.repeat(depth)}<ul>${'<li>salt</li>'.repeat(depth)}</ul>${'</div>'.repeat(depth)}`;
+  const started = performance.now();
+  assert.equal(extractRecipeFromHtml(html)?.name, 'Soup');
+  assert.ok(performance.now() - started < 3_000);
+});
+
+test('only a HowToSection makes a step section', () => {
+  const script = JSON.stringify({
+    '@type': 'Recipe',
+    name: 'Pie',
+    recipeInstructions: [
+      { '@type': 'HowToSection', name: 'Dough:', itemListElement: [{ '@type': 'HowToStep', name: 'Mix it', text: 'Mix.' }, 'Rest.'] },
+      { '@type': 'HowToStep', name: 'Bake it', text: 'Bake for an hour.' },
+      { '@type': 'HowToStep', name: 'Serve it', itemListElement: [{ '@type': 'HowToDirection', text: 'Slice.' }] },
+    ],
+  });
+  const recipe = extractRecipeFromHtml(`<script type="application/ld+json">${script}</script>`);
+
+  assert.deepEqual(recipe?.recipeInstructions, [
+    { section: 'Dough', itemListElement: [{ text: 'Mix.' }, { text: 'Rest.' }] },
+    { text: 'Bake for an hour.' },
+    { itemListElement: [{ text: 'Slice.' }] },
+  ]);
+  assert.deepEqual(recipe?.instructionSections, ['Dough']);
+});
+
 test('servings come from counts, never from sizes or guesses', () => {
   const cases: Array<[unknown, number]> = [
     [['4', '4 servings'], 4],

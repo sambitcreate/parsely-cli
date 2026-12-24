@@ -57,7 +57,7 @@ PARSELY_API_KEY=... parsely <url> --json
 
 Use `--json`, `--markdown` (`--md`), or `--output <path>`. Output is also Markdown, not the UI, whenever stdin or stdout is not a terminal. Results go to stdout; messages and errors go to stderr. Nothing asks a question when stdin is not a terminal.
 
-In JSON, a value the page does not give is `null`: `servings` is never guessed, and may be a fraction. `imageUrl` is filled for pages parsed on your machine too.
+In JSON, a value the page does not give is `null`: `servings` is never guessed, and may be a fraction. `imageUrl` is filled for pages parsed on your machine too. Each entry of `ingredients` and `instructions` has a `section`, such as "For the sauce", or `null`; `ingredientSections` and `instructionSections` list the names only.
 
 Manage the cookbook with `create`, `edit`, `move`, `remove`, and `folders`. Each takes `--json`:
 

@@ -13,7 +13,7 @@ import {
   normalizeRecipeUrl,
   sanitizeTerminalText,
 } from '../utils/helpers.js';
-import { extractPageText } from './page-text.js';
+import { extractPageText, walkPage, type PageNode } from './page-text.js';
 import { startBrowserProxy, type BrowserProxy } from '../utils/browser-proxy.js';
 import { safePublicFetchWithRedirects, UnsafeRedirectError } from '../utils/ssrf.js';
 
@@ -42,6 +42,10 @@ export interface RecipeVideoMetadata {
   uploadDate?: string | null;
 }
 
+export type RecipeInstruction =
+  | string
+  | { section?: string; text?: string; itemListElement?: Array<{ text?: string }> };
+
 export interface Recipe {
   id?: string;
   recipeId?: string;
@@ -53,7 +57,9 @@ export interface Recipe {
   /** 0 when unknown. */
   servings: number;
   recipeIngredient?: string[];
-  recipeInstructions?: Array<string | { text?: string; itemListElement?: Array<{ text?: string }> }>;
+  /** The section of each `recipeIngredient` row, or undefined for a row outside one. */
+  ingredientRowSections?: Array<string | undefined>;
+  recipeInstructions?: RecipeInstruction[];
   originalUrl?: string;
   imageUrl?: string;
   nutrition?: NutritionInfo | null;
@@ -63,6 +69,7 @@ export interface Recipe {
   yieldText?: string | null;
   yieldQuantity?: number | null;
   yieldUnit?: string | null;
+  /** Section names only. They do not say which rows belong to them. */
   ingredientSections?: string[];
   instructionSections?: string[];
   video?: RecipeVideoMetadata | null;
@@ -194,7 +201,11 @@ function toList(value: unknown): unknown[] {
 }
 
 function textWords(text: string): string[] {
-  return text.normalize('NFKD').toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+  return text
+    .replace(/[¼-¾⅐-⅞]/gu, ' $&')
+    .normalize('NFKD')
+    .toLowerCase()
+    .match(/[\p{L}\p{N}]+/gu) ?? [];
 }
 
 /**
@@ -293,56 +304,47 @@ function normalizeText(value: unknown): string | undefined {
   return text || undefined;
 }
 
-function normalizeInstruction(
-  value: unknown,
-): string | { text?: string; itemListElement?: Array<{ text?: string }> } | undefined {
+function normalizeSectionName(value: unknown): string | undefined {
+  const name = normalizeText(value)?.replace(/\s*:$/u, '');
+  return name && !/^ingredients?$/iu.test(name) ? name : undefined;
+}
+
+function normalizeInstruction(value: unknown): RecipeInstruction | undefined {
   if (typeof value === 'string') {
     return normalizeText(value);
   }
 
-  if (!value || typeof value !== 'object') {
+  if (!isRecord(value)) {
     return undefined;
   }
 
-  const text = normalizeText((value as { text?: unknown }).text);
-  const itemListElement = Array.isArray((value as { itemListElement?: unknown }).itemListElement)
-    ? (value as { itemListElement: Array<{ text?: unknown }> }).itemListElement
-        .map((item) => {
-          const normalized = normalizeText(item?.text);
-          return normalized ? { text: normalized } : null;
-        })
-        .filter((item): item is { text: string } => item !== null)
+  // A step can have a name too, but only a HowToSection groups steps.
+  const section = schemaTypeNames(value['@type']).includes('howtosection')
+    ? normalizeSectionName(value.name)
     : undefined;
+  const text = normalizeText(value.text);
+  const itemListElement = toList(value.itemListElement)
+    .map((item) => normalizeText(isRecord(item) ? item.text : item))
+    .filter((item): item is string => Boolean(item))
+    .map((item) => ({ text: item }));
 
-  if (text) {
-    return { text, ...(itemListElement && itemListElement.length > 0 ? { itemListElement } : {}) };
+  if (!text && itemListElement.length === 0) {
+    return undefined;
   }
 
-  if (itemListElement && itemListElement.length > 0) {
-    return { itemListElement };
-  }
-
-  return undefined;
+  return {
+    ...(section ? { section } : {}),
+    ...(text ? { text } : {}),
+    ...(itemListElement.length > 0 ? { itemListElement } : {}),
+  };
 }
 
-function normalizeInstructions(
-  value: unknown,
-): Recipe['recipeInstructions'] | undefined {
-  if (Array.isArray(value)) {
-    const steps = value
-      .map((step) => normalizeInstruction(step))
-      .filter(
-        (
-          step,
-        ): step is string | { text?: string; itemListElement?: Array<{ text?: string }> } =>
-          Boolean(step),
-      );
+function normalizeInstructions(value: unknown): RecipeInstruction[] | undefined {
+  const steps = toList(value)
+    .map((step) => normalizeInstruction(step))
+    .filter((step): step is RecipeInstruction => Boolean(step));
 
-    return steps.length > 0 ? steps : undefined;
-  }
-
-  const single = normalizeInstruction(value);
-  return single ? [single] : undefined;
+  return steps.length > 0 ? steps : undefined;
 }
 
 function parseTimeField(value: unknown): number {
@@ -481,6 +483,90 @@ function hasUsableBrowserRecipe(recipe: Recipe): boolean {
   );
 }
 
+/** Ingredient lists of WP Recipe Maker, Tasty Recipes, and Mediavine Create. */
+const INGREDIENT_LISTS = '.wprm-recipe-ingredients-container, .tasty-recipes-ingredients, .mv-create-ingredients';
+
+interface IngredientRow {
+  text: string;
+  section?: string;
+}
+
+/**
+ * Recipe data has no ingredient sections, so read them from the page. Returns
+ * them only if every row of a list on the page is the same ingredient.
+ */
+function findIngredientRowSections(
+  $: cheerio.CheerioAPI,
+  ingredients: string[],
+): Array<string | undefined> | undefined {
+  const lists = new Set<unknown>($(INGREDIENT_LISTS).toArray());
+  if (lists.size === 0) return undefined;
+
+  const groups = new Set<unknown>($('.wprm-recipe-ingredient-group').toArray());
+  const wanted = ingredients.map((ingredient) => [...new Set(textWords(ingredient))]);
+  let found: Array<string | undefined> | undefined;
+  let rows: IngredientRow[] | null = null;
+  let section: string | undefined;
+  let line: { text: string; bold: boolean } | null = null;
+  let boldDepth = 0;
+
+  const isWanted = (row: IngredientRow, index: number) => {
+    const words = new Set(textWords(row.text));
+    return wanted[index]!.every((word) => words.has(word));
+  };
+
+  // One pass, because lists and rows can sit inside each other.
+  walkPage($.root()[0] as PageNode, (node) => {
+    if (found || node.type === 'script' || node.type === 'style') return false;
+
+    if (!rows) {
+      if (!lists.has(node)) return;
+      const listRows: IngredientRow[] = [];
+      rows = listRows;
+      section = undefined;
+      return () => {
+        rows = null;
+        if (listRows.length === wanted.length && listRows.some((row) => row.section) && listRows.every(isWanted)) {
+          found = listRows.map((row) => row.section);
+        }
+      };
+    }
+
+    if (line) {
+      if (node.type === 'text') {
+        line.text += node.data ?? '';
+        if (boldDepth === 0 && node.data?.trim()) line.bold = false;
+      } else if (node.name === 'strong' || node.name === 'b') {
+        boldDepth += 1;
+        return () => { boldDepth -= 1; };
+      }
+      return;
+    }
+
+    if (groups.has(node)) section = undefined;
+    if (!/^(?:h[2-6]|li|p)$/.test(node.name ?? '')) return;
+
+    const current = { text: '', bold: true };
+    line = current;
+    return () => {
+      line = null;
+      const text = current.text.replace(/\s+/g, ' ').trim();
+      if (node.name === 'li') {
+        if (text) rows?.push({ text, section });
+      } else if (node.name !== 'p' || (text && (current.bold || text.endsWith(':')))) {
+        section = normalizeSectionName(text);
+      }
+    };
+  });
+
+  return found;
+}
+
+function sectionNames(sections: Array<string | undefined>): string[] | undefined {
+  const names = [...new Set(sections.filter((section): section is string => Boolean(section)))];
+  return names.length > 0 ? names : undefined;
+}
+
 /** `pageUrl` resolves relative image addresses; a local file has none. */
 export function extractRecipeFromHtml(html: string, pageUrl?: string): Recipe | null {
   const $ = cheerio.load(html);
@@ -500,8 +586,16 @@ export function extractRecipeFromHtml(html: string, pageUrl?: string): Recipe | 
   const recipe = pickRecipe(recipes, recipes.length > 1 ? findPageTitles($) : []);
   if (!recipe) return null;
 
+  const normalized = normalizeBrowserRecipe(recipe);
+  const ingredientRowSections = findIngredientRowSections($, normalized.recipeIngredient ?? []);
+
   return {
-    ...normalizeBrowserRecipe(recipe),
+    ...normalized,
+    ingredientRowSections,
+    ingredientSections: sectionNames(ingredientRowSections ?? []),
+    instructionSections: sectionNames(
+      (normalized.recipeInstructions ?? []).map((step) => (typeof step === 'string' ? undefined : step.section)),
+    ),
     imageUrl: findImageUrl(recipe.image, nodesById, pageUrl) ?? findPageImage($, pageUrl),
   };
 }
