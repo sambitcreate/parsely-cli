@@ -652,22 +652,28 @@ test('interactive TUI display handles s (save), c (copy), and e (export) shortcu
       stdin: stdin as unknown as NodeJS.ReadStream,
       stdout: stdout as unknown as NodeJS.WriteStream,
       exitOnCtrlC: false,
+      // Write every frame. In CI, Ink otherwise writes only the last one.
+      debug: true,
     },
   );
 
-  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
-  await wait(80);
-  stdin.write('c');
-  await wait(60);
-  stdin.write('e');
-  await wait(60);
-  stdin.write('s');
-  await wait(80);
-  stdin.write('q');
-  await instance.waitUntilExit();
+  /** Press a key and wait until the screen shows its result. */
+  const press = async (key: string, notice: RegExp) => {
+    output = '';
+    stdin.write(key);
+    for (let waited = 0; !notice.test(output) && waited < 5000; waited += 20) {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    }
+    assert.match(output, notice, `after pressing ${key}`);
+  };
 
-  assert.equal(copyCount, 1);
-  assert.equal(exportCount, 1);
-  assert.equal(saveCount, 1);
-  assert.match(output, /Copied Markdown to clipboard|Exported Markdown|Saved to your Parsely cookbook/);
+  try {
+    await press('c', /Copied Markdown to clipboard/);
+    await press('e', /Exported Markdown to \/tmp\/shortcut-test-pasta\.md/);
+    await press('s', /Saved to your Parsely cookbook/);
+    assert.deepEqual({ copyCount, exportCount, saveCount }, { copyCount: 1, exportCount: 1, saveCount: 1 });
+  } finally {
+    stdin.write('q');
+    await instance.waitUntilExit();
+  }
 });
