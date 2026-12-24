@@ -12,6 +12,8 @@ export const DEFAULT_PARSELY_API_URL = 'https://parsely.us';
 const KEYCHAIN_TIMEOUT_MS = 60_000;
 const KEYCHAIN_SERVICE = 'parsely-cli';
 const KEYCHAIN_ACCOUNT = 'api-key';
+/** Exit code of macOS `security` for errSecItemNotFound. */
+const SECURITY_ITEM_NOT_FOUND = 44;
 
 export type CredentialSource = 'env' | 'keychain' | 'file';
 
@@ -31,6 +33,7 @@ export interface CredentialStoreOptions {
 export interface KeychainBackend {
   read(): string | null;
   write(apiKey: string): boolean;
+  /** False means there was nothing to remove. Throws when the key may still be there. */
   remove(): boolean;
 }
 
@@ -148,8 +151,9 @@ function createDefaultKeychainBackend(platform: NodeJS.Platform): KeychainBacken
             { stdio: ['ignore', 'ignore', 'ignore'], timeout: KEYCHAIN_TIMEOUT_MS },
           );
           return true;
-        } catch {
-          return false;
+        } catch (error) {
+          if ((error as { status?: number }).status === SECURITY_ITEM_NOT_FOUND) return false;
+          throw error;
         }
       },
     };
@@ -186,11 +190,15 @@ function createDefaultKeychainBackend(platform: NodeJS.Platform): KeychainBacken
           execFileSync(
             'secret-tool',
             ['clear', 'service', KEYCHAIN_SERVICE, 'account', KEYCHAIN_ACCOUNT],
-            { stdio: ['ignore', 'ignore', 'ignore'], timeout: KEYCHAIN_TIMEOUT_MS },
+            { stdio: ['ignore', 'ignore', 'pipe'], timeout: KEYCHAIN_TIMEOUT_MS },
           );
           return true;
-        } catch {
-          return false;
+        } catch (error) {
+          // Without secret-tool, login never used a keychain. Failures explain
+          // themselves on stderr; a silent exit 1 means nothing matched.
+          const { code, status, stderr } = error as { code?: string; status?: number; stderr?: Buffer };
+          if (code === 'ENOENT' || (status === 1 && !stderr?.length)) return false;
+          throw error;
         }
       },
     };
@@ -316,26 +324,36 @@ export function saveCredentials(
     updatedAt: new Date().toISOString(),
   };
   // Drop any older keychain entry, which would otherwise win over this file.
-  keychain?.remove();
+  try {
+    keychain?.remove();
+  } catch {
+    // Expected when the keychain is unavailable, which is why the file is used.
+  }
   writePrivateFile(filePath, payload);
 
   return { storage: 'file', filePath };
 }
 
-export function clearCredentials(options: CredentialStoreOptions = {}): { removed: boolean } {
+export function clearCredentials(
+  options: CredentialStoreOptions = {},
+): { removed: boolean; keychainFailed: boolean } {
   const env = options.env ?? process.env;
   const filePath = getCredentialsFilePath(env, options.configDir);
   let removed = false;
+  let keychainFailed = false;
 
-  const keychain = getKeychain(options);
-  if (keychain && keychain.remove()) {
-    removed = true;
+  try {
+    removed = getKeychain(options)?.remove() ?? false;
+  } catch {
+    keychainFailed = true;
   }
 
-  if (existsSync(filePath)) {
+  // If the key stays in the keychain, keep the file that says which server it
+  // belongs to. Without it, the key would be sent to the default server.
+  if (existsSync(filePath) && !(keychainFailed && !readCredentialsFile(filePath)?.apiKey)) {
     rmSync(filePath, { force: true });
     removed = true;
   }
 
-  return { removed };
+  return { removed, keychainFailed };
 }

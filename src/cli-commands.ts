@@ -187,7 +187,14 @@ export async function runCliCommand(
 
   if (command.kind === 'logout') {
     const result = clearCredentials(credOpts);
-    if (result.removed) {
+    if (result.keychainFailed) {
+      writeLine(
+        stderr,
+        `${result.removed ? 'Removed the credentials file, but could' : 'Could'} not remove your key from the system keychain, `
+        + 'so you may still be logged in. Unlock the keychain and run `parsely logout` again, '
+        + 'or set PARSELY_DISABLE_KEYCHAIN=1 if this machine does not have one.',
+      );
+    } else if (result.removed) {
       writeLine(stdout, 'Logged out of Parsely and removed stored credentials.');
     } else {
       writeLine(stdout, 'No stored Parsely credentials were found.');
@@ -198,7 +205,7 @@ export async function runCliCommand(
         'Note: PARSELY_API_KEY is still set in your shell environment and will continue to authenticate requests until unset.',
       );
     }
-    return {};
+    return result.keychainFailed ? { exitCode: EXIT_CODES.error } : {};
   }
 
   if (command.kind === 'status') {
