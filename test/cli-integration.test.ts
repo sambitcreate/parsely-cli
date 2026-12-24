@@ -432,6 +432,7 @@ const localRecipe: Recipe = {
 test('a read falls back to local extraction when the cloud cannot serve it, but a rejected key or a save does not', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'parsely-fallback-'));
   let status = 503;
+  let body: object = { error: 'nope' };
   let localCalls = 0;
   const run = async (args: string[]) => {
     const out = createCaptureStream();
@@ -440,7 +441,7 @@ test('a read falls back to local extraction when the cloud cannot serve it, but 
       ...loggedInEnv('https://parsely.us', dir),
       stdout: out.stream,
       stderr: err.stream,
-      fetchImpl: async () => Response.json({ error: 'nope' }, { status }),
+      fetchImpl: async () => Response.json(body, { status }),
       scrapeLocalUrl: async () => {
         localCalls += 1;
         return { ...localRecipe };
@@ -457,6 +458,12 @@ test('a read falls back to local extraction when the cloud cannot serve it, but 
     status = 401;
     await assert.rejects(run(['https://example.com/soup', '--json']), /nope/);
     assert.equal(localCalls, 1);
+
+    status = 200;
+    body = { success: false, error: 'service_unavailable' };
+    assert.equal(JSON.parse((await run(['https://example.com/soup', '--json'])).out).title, 'Local Soup');
+    await assert.rejects(run(['https://example.com/soup', '--json', '--save']));
+    assert.equal(localCalls, 2);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
