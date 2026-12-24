@@ -2,7 +2,8 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Box, Text, useStdin } from 'ink';
 import TextInput from 'ink-text-input';
 import { theme } from '../theme.js';
-import { normalizeRecipeUrl, sanitizeSingleLineInput } from '../utils/helpers.js';
+import { sanitizeSingleLineInput } from '../utils/helpers.js';
+import { classifyRecipeInput } from '../utils/input.js';
 
 interface URLInputProps {
   onSubmit: (url: string) => void;
@@ -30,20 +31,20 @@ export function URLInput({
     : 'ctrl+c exit  ·  ctrl+t theme';
 
   const handleSubmit = (input: string) => {
-    const url = normalizeRecipeUrl(input);
-    if (!url) {
-      if (!input.trim()) {
-        setError('Please enter a URL');
-        return;
-      }
-
-      setError('Invalid URL. Please enter a valid recipe URL.');
+    const trimmed = input.trim();
+    if (!trimmed) {
+      setError('Please enter a recipe URL or local file path');
       return;
     }
 
-    setError('');
-    setValue('');
-    onSubmit(url);
+    try {
+      const classified = classifyRecipeInput(trimmed);
+      setError('');
+      setValue('');
+      onSubmit(classified.type === 'url' ? classified.url : trimmed);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Invalid URL or file path.');
+    }
   };
 
   const updateSanitizedUrlValue = (nextValue: string) => {
