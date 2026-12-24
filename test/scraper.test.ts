@@ -19,7 +19,6 @@ import {
   extractRecipeFromHtml,
   findChrome,
   findRecipeJson,
-  getOpenAIModelOptions,
   isBrowserSandboxError,
   normalizeAiRecipe,
   parseAiRecipeResponse,
@@ -754,15 +753,6 @@ test('scrapeRecipe rethrows UnsafeRedirectError on 302 redirect to 127.0.0.1 wit
   }
 });
 
-test('getOpenAIModelOptions defaults to a current model and allows an override', () => {
-  assert.deepEqual(getOpenAIModelOptions({}), {
-    model: 'gpt-6-luna',
-    reasoning_effort: 'none',
-    temperature: 0.2,
-  });
-  assert.deepEqual(getOpenAIModelOptions({ PARSELY_OPENAI_MODEL: ' other-model ' }), { model: 'other-model' });
-});
-
 test('describeOpenAIError tells the user what to do when a model is retired', () => {
   const retired = new OpenAI.APIError(404, { code: 'model_not_found' }, 'gone', new Headers());
   const described = describeOpenAIError(retired, 'gpt-6-luna');
@@ -877,6 +867,23 @@ for (const [label, error] of [
     assert.deepEqual(requests[1].messages, requests[0].messages);
   });
 }
+
+test('PARSELY_OPENAI_MODEL picks the model, without tuning that other models may reject', async (t) => {
+  const previousModel = process.env['PARSELY_OPENAI_MODEL'];
+  process.env['PARSELY_OPENAI_MODEL'] = ' other-model ';
+  t.after(() => {
+    if (previousModel === undefined) delete process.env['PARSELY_OPENAI_MODEL'];
+    else process.env['PARSELY_OPENAI_MODEL'] = previousModel;
+  });
+  const { recipe, requests } = await scrapeWithFakeOpenAI(t, () => (
+    completion('{"name":"Grandma soup","recipeIngredient":["1 onion"]}')
+  ));
+
+  assert.equal((await recipe).name, 'Grandma soup');
+  assert.equal(requests[0].model, 'other-model');
+  assert.equal('temperature' in requests[0], false);
+  assert.equal('reasoning_effort' in requests[0], false);
+});
 
 test('AI fallback retries only once, and only for response_format', async (t) => {
   const always = await scrapeWithFakeOpenAI(t, () => ({
