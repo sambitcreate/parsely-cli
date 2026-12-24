@@ -11,12 +11,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `imageUrl` in the JSON output of recipes parsed on your machine.
 - Ingredient and step sections in the recipe view and in Markdown, and a `section` field on each ingredient and instruction in JSON.
 - The recipe video and the yield in words, such as "12 muffins", in the recipe view and in Markdown. `yieldText` and `video` in JSON are filled for pages parsed on your machine too.
+- Links shared through Google, Facebook, Instagram, Outlook, YouTube, DuckDuckGo, PrintFriendly, or JustTheRecipe, and AMP links, open the recipe they point to.
 
 ### Changed
+- Tracking parameters such as `utm_source` and `fbclid` are removed from recipe addresses.
 - The OpenAI fallback reads the text of the page, its titles and descriptions, and its recipe data, instead of the first 120,000 characters of HTML.
 
 ### Fixed
 - A server without link parsing is no longer reported as missing the CLI connection.
+- Addresses that start with `HTTPS://` in capitals are accepted.
 - Recipe data wrapped in CDATA or comment markers is read.
 - The OpenAI fallback accepts answers with null fields.
 - On small terminals, a long description no longer overwrites the recipe title and times. It scrolls with the ingredients and steps.
