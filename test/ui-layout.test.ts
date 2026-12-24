@@ -1,8 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { PassThrough } from 'node:stream';
+import { render } from 'ink';
+import { createElement } from 'react';
 import { getLandingLayout } from '../src/components/LandingScreen.js';
 import {
   buildCompactFooter,
+  RecipeCard,
   shouldUseCompactRecipeLayout,
   splitTitle,
 } from '../src/components/RecipeCard.js';
@@ -20,6 +24,24 @@ const baseRecipe: Recipe = {
   recipeInstructions: ['Boil pasta.', 'Make sauce.'],
   source: 'browser',
 };
+
+function renderCard(recipe: Recipe, width = 132, height = 60): string {
+  const stdout = Object.assign(new PassThrough(), { columns: width, rows: height });
+  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode() {}, ref() {}, unref() {} });
+  const app = render(createElement(RecipeCard, { recipe, width, height }), {
+    stdout: stdout as unknown as NodeJS.WriteStream,
+    stdin: stdin as unknown as NodeJS.ReadStream,
+    debug: true,
+    patchConsole: false,
+  });
+  app.unmount();
+  return String(stdout.read());
+}
+
+test('recipe view shows servings only when they are known', () => {
+  assert.match(renderCard({ ...baseRecipe, servings: 2.5 }), /Servings[^]*2\.5/);
+  assert.doesNotMatch(renderCard({ ...baseRecipe, servings: 0, source: 'cloud' }), /Servings/);
+});
 
 test('landing layout never allocates controls wider than available width', () => {
   for (const width of [24, 30, 36, 44, 80, 120]) {

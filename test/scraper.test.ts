@@ -376,7 +376,7 @@ test('normalizeAiRecipe keeps only supported recipe fields', () => {
     prepTime: 15,
     cookTime: 0,
     totalTime: 15,
-    servings: 4,
+    servings: 0,
     recipeIngredient: ['1 onion', '2 tbsp oil'],
     recipeInstructions: [{ itemListElement: [{ text: 'Saute the onion.' }, { text: 'Add the spices.' }] }],
     nutrition: null,
@@ -407,6 +407,34 @@ test('normalizeAiRecipe handles human-readable times and numeric nutrition', () 
     sugarContent: null,
     sodiumContent: null,
   });
+});
+
+test('servings come from counts, never from sizes or guesses', () => {
+  const cases: Array<[unknown, number]> = [
+    [['4', '4 servings'], 4],
+    [2.5, 2.5],
+    ['2.5 loaves', 2.5],
+    ['12 muffins', 12],
+    ['8 slices', 8],
+    ['1 loaf', 1],
+    ['Serves 4-6', 4],
+    ['1 9-inch pie', 1],
+    ['16 (2-inch) squares', 16],
+    ['8x8-inch pan, 16 squares', 16],
+    [['one 9-inch tart', '8 servings'], 8],
+    [{ '@type': 'QuantitativeValue', value: 6, unitText: 'servings' }, 6],
+    ['one 9-inch tart', 0],
+    ['one 9 1/2" tart', 0],
+    ['One 9- by 13-inch cake', 0],
+    ['1200 x 800', 0],
+    ['900 g', 0],
+    [undefined, 0],
+  ];
+  for (const [recipeYield, servings] of cases) {
+    const script = JSON.stringify({ '@type': 'Recipe', name: 'Yield', recipeYield });
+    const recipe = extractRecipeFromHtml(`<script type="application/ld+json">${script}</script>`);
+    assert.equal(recipe?.servings, servings, JSON.stringify(recipeYield));
+  }
 });
 
 test('containsBrowserChallenge detects Cloudflare challenge markup', () => {
@@ -979,7 +1007,7 @@ for (const empty of [false, true]) {
     });
 
     const { name, prepTime, servings, recipeIngredient, recipeInstructions, nutrition } = await recipe;
-    assert.deepEqual({ name, prepTime, servings }, { name: 'filled', prepTime: 7, servings: 7 });
+    assert.deepEqual({ name, prepTime, servings }, { name: 'filled', prepTime: 7, servings: empty ? 0 : 7 });
     assert.deepEqual(recipeIngredient, empty ? undefined : ['filled']);
     assert.deepEqual(recipeInstructions, empty ? undefined : ['filled']);
     assert.equal(nutrition?.sodiumContent, empty ? undefined : 'filled');

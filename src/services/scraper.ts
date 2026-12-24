@@ -50,6 +50,7 @@ export interface Recipe {
   prepTime: number;
   cookTime: number;
   totalTime: number;
+  /** 0 when unknown. */
   servings: number;
   recipeIngredient?: string[];
   recipeInstructions?: Array<string | { text?: string; itemListElement?: Array<{ text?: string }> }>;
@@ -344,15 +345,6 @@ function normalizeInstructions(
   return single ? [single] : undefined;
 }
 
-function toFiniteNumber(value: unknown): number | null {
-  if (typeof value === 'number') return Number.isFinite(value) ? value : null;
-  if (typeof value === 'string') {
-    const n = Number(value);
-    return Number.isFinite(n) ? n : null;
-  }
-  return null;
-}
-
 function parseTimeField(value: unknown): number {
   if (typeof value === 'number' && Number.isFinite(value)) {
     return Math.max(0, Math.round(value));
@@ -383,17 +375,25 @@ function parseDurationPart(value: string, pattern: RegExp): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
+const NUMBER = String.raw`(?<![\d.])\d{1,5}(?:\.\d{1,3})?(?:\s?[¼½¾⅓⅔⅛]|\s\d/\d)?`;
+const SIZE_UNIT = String.raw`(?:\s?["″”]|-?in\b|[\s-]?(?:inch(?:es)?|cm|mm|px|pixels?|kg|g|grams?|ml|oz|ounces?|lbs?|pounds?)\b)`;
+const DIMENSIONS = `${NUMBER}${SIZE_UNIT}?-?(?:\\s?(?:[x×]|by)\\s?${NUMBER}${SIZE_UNIT}?)+`;
+const SIZES = new RegExp(
+  `${DIMENSIONS}|${NUMBER}(?:-?\\s?(?:[-–]|to|or)\\s?${NUMBER})?${SIZE_UNIT}`,
+  'giu',
+);
+
+/** Read how many a recipe makes. Returns 0 when it does not say. */
 function parseServings(value: unknown): number {
-  const n = toFiniteNumber(value);
-  if (n != null && n > 0) return Math.round(n);
-  if (typeof value === 'string') {
-    const match = value.match(/(\d+)/);
-    if (match) return parseInt(match[1], 10);
+  if (Array.isArray(value)) {
+    return value.reduce<number>((found, item) => found || parseServings(item), 0);
   }
-  if (Array.isArray(value) && value.length > 0) {
-    return parseServings(value[0]);
-  }
-  return 4;
+  if (isRecord(value)) return parseServings(value.value ?? value.minValue);
+
+  const text = typeof value === 'number' ? String(value) : normalizeText(value) ?? '';
+  // "one 9-inch tart" and "1200 x 800" are sizes, not counts.
+  const count = Number(text.replace(SIZES, ' ').match(/(?<![\d.-])\d+(?:\.\d+)?/)?.[0]);
+  return Number.isFinite(count) ? count : 0;
 }
 
 function normalizeNutrition(value: unknown): NutritionInfo | null {
@@ -847,12 +847,12 @@ async function scrapeWithBrowser(
 const AI_SYSTEM_PROMPT =
   'You are a precise recipe extractor. Return strictly minified JSON with keys: ' +
   'name, description, prepTime, cookTime, totalTime, servings, recipeIngredient, recipeInstructions, nutrition. ' +
-  'Units: time values in minutes as numbers (e.g. 30, not "PT30M"); servings as a single number. ' +
+  'Units: time values in minutes as numbers (e.g. 30, not "PT30M"); servings as a single number, or null if the page does not say. ' +
   'recipeIngredient: array of plain strings (e.g. ["2 cups flour", "1 tsp salt"]). ' +
   'recipeInstructions: array of plain strings, one per step. ' +
   'nutrition: {calories, fatContent, proteinContent, carbohydrateContent, fiberContent, sugarContent, sodiumContent} ' +
   '(all optional strings, include units e.g. "25g", "500 calories"). Set nutrition to null if not available. ' +
-  'If information is missing, use reasonable defaults (0 for times, 4 for servings). ' +
+  'If information is missing, use 0 for times and null for servings. ' +
   'Use only the provided page content. Do not invent data.';
 
 /**
@@ -920,7 +920,7 @@ const AI_RESPONSE_FORMAT: OpenAI.ResponseFormatJSONSchema = {
         prepTime: { type: 'number' },
         cookTime: { type: 'number' },
         totalTime: { type: 'number' },
-        servings: { type: 'number' },
+        servings: { type: ['number', 'null'] },
         recipeIngredient: { type: 'array', items: { type: 'string' } },
         recipeInstructions: { type: 'array', items: { type: 'string' } },
         nutrition: {
