@@ -6,11 +6,17 @@ import { buildOccurrenceKeys, formatMinutes, getUrlHost } from '../utils/helpers
 import { wrapText } from '../utils/text-layout.js';
 import type { Recipe } from '../services/scraper.js';
 
+export interface RecipeActionNotice {
+  tone: 'info' | 'success' | 'error';
+  message: string;
+}
+
 interface RecipeCardProps {
   recipe: Recipe;
   width: number;
   height: number;
   sourceUrl?: string;
+  actionNotice?: RecipeActionNotice | null;
 }
 
 interface DisplayInstruction {
@@ -268,8 +274,12 @@ function buildCompactBodyLines(
 export function buildCompactFooter(width: number, scrollOffset: number, maxScroll: number): string {
   const location = maxScroll > 0 ? `${scrollOffset + 1}/${maxScroll + 1}` : '1/1';
 
+  if (width >= 116) {
+    return `${location}  ${theme.symbols.dot}  ↑↓ scroll  ${theme.symbols.dot}  s save  ${theme.symbols.dot}  c copy  ${theme.symbols.dot}  e export  ${theme.symbols.dot}  n new  ${theme.symbols.dot}  q/esc quit`;
+  }
+
   if (width >= 96) {
-    return `${location}  ${theme.symbols.dot}  ↑↓ scroll  ${theme.symbols.dot}  pgup/pgdn jump  ${theme.symbols.dot}  ctrl+t theme  ${theme.symbols.dot}  n new  ${theme.symbols.dot}  q/esc quit`;
+    return `${location}  ${theme.symbols.dot}  ↑↓ scroll  ${theme.symbols.dot}  s/c/e  ${theme.symbols.dot}  ctrl+t theme  ${theme.symbols.dot}  n new  ${theme.symbols.dot}  q/esc quit`;
   }
 
   if (width >= 58) {
@@ -287,7 +297,31 @@ function clamp(value: number, min: number, max: number): number {
   return Math.max(min, Math.min(value, max));
 }
 
-export function RecipeCard({ recipe, width, height, sourceUrl }: RecipeCardProps) {
+function getSourceLabel(source: Recipe['source']): string {
+  switch (source) {
+    case 'cloud':
+      return 'Parsely cloud';
+    case 'cookbook':
+      return 'Parsely cookbook';
+    case 'browser':
+      return 'Page schema';
+    default:
+      return 'AI rescue';
+  }
+}
+
+function getNoticeColor(tone: RecipeActionNotice['tone']): string {
+  switch (tone) {
+    case 'success':
+      return theme.colors.success;
+    case 'error':
+      return theme.colors.error;
+    default:
+      return theme.colors.secondary;
+  }
+}
+
+export function RecipeCard({ recipe, width, height, sourceUrl, actionNotice }: RecipeCardProps) {
   const [scrollOffset, setScrollOffset] = useState(0);
   const instructions = extractInstructions(recipe);
   const instructionTexts = instructions.map((step) => step.text);
@@ -295,8 +329,8 @@ export function RecipeCard({ recipe, width, height, sourceUrl }: RecipeCardProps
   const ingredientKeys = buildOccurrenceKeys(ingredients);
   const instructionKeys = buildOccurrenceKeys(instructionTexts);
   const videoUrl = getVideoUrl(recipe);
-  const sourceHost = getUrlHost(sourceUrl) || 'original page';
-  const sourceLabel = recipe.source === 'browser' ? 'Page schema' : 'AI rescue';
+  const sourceHost = getUrlHost(sourceUrl) || (recipe.isPrivate ? 'private capture' : 'original page');
+  const sourceLabel = getSourceLabel(recipe.source);
   const constrained = shouldUseCompactRecipeLayout({
     width,
     height,
@@ -315,7 +349,8 @@ export function RecipeCard({ recipe, width, height, sourceUrl }: RecipeCardProps
     instructions,
     videoUrl,
   );
-  const compactBodyHeight = Math.max(4, height - compactHeaderLines.length - 2);
+  const noticeLines = actionNotice ? 1 : 0;
+  const compactBodyHeight = Math.max(4, height - compactHeaderLines.length - 2 - noticeLines);
   const maxScroll = Math.max(0, compactBodyLines.length - compactBodyHeight);
   const visibleBodyLines = compactBodyLines.slice(scrollOffset, scrollOffset + compactBodyHeight);
   const compactHeaderKeys = buildOccurrenceKeys(compactHeaderLines);
@@ -425,6 +460,14 @@ export function RecipeCard({ recipe, width, height, sourceUrl }: RecipeCardProps
             );
           })}
         </Box>
+
+        {actionNotice && (
+          <Box>
+            <Text color={getNoticeColor(actionNotice.tone)} bold>
+              {actionNotice.message}
+            </Text>
+          </Box>
+        )}
 
         <Box justifyContent="space-between">
           <Text color={theme.colors.recipeMuted}>
@@ -615,6 +658,18 @@ export function RecipeCard({ recipe, width, height, sourceUrl }: RecipeCardProps
 
             <SidebarCard title="Next actions">
               <Text color={theme.colors.recipeText} bold>
+                s
+                <Text color={theme.colors.recipeMuted}> save to cookbook</Text>
+              </Text>
+              <Text color={theme.colors.recipeText} bold>
+                c
+                <Text color={theme.colors.recipeMuted}> copy markdown</Text>
+              </Text>
+              <Text color={theme.colors.recipeText} bold>
+                e
+                <Text color={theme.colors.recipeMuted}> export markdown</Text>
+              </Text>
+              <Text color={theme.colors.recipeText} bold>
                 n
                 <Text color={theme.colors.recipeMuted}> new recipe</Text>
               </Text>
@@ -627,6 +682,14 @@ export function RecipeCard({ recipe, width, height, sourceUrl }: RecipeCardProps
                 <Text color={theme.colors.recipeMuted}> quit</Text>
               </Text>
             </SidebarCard>
+
+            {actionNotice && (
+              <Box marginBottom={1}>
+                <Text color={getNoticeColor(actionNotice.tone)} bold wrap="wrap">
+                  {actionNotice.message}
+                </Text>
+              </Box>
+            )}
 
             <Box marginTop={1}>
               <Text color={theme.colors.recipeSubtle}>
