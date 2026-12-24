@@ -148,6 +148,23 @@ test('extractRecipeFromHtml accepts charset-qualified and commented JSON-LD bloc
   assert.deepEqual(recipe?.recipeInstructions, ['Bake until done.']);
 });
 
+test('extractRecipeFromHtml reads JSON-LD inside CDATA and comment markers', () => {
+  const recipe = '{"@type":"Recipe","name":"Wrapped [v2] Cake","recipeIngredient":["1 cup flour"]}';
+  for (const script of [
+    `//<![CDATA[ ${recipe} //]]>`,
+    `\n//<![CDATA[\n${recipe}\n//]]>\n`,
+    `<![CDATA[[${recipe}]]]>`,
+    `/*<![CDATA[*/ ${recipe} /*]]>*/`,
+    `<!--//--><![CDATA[//><!--\n${recipe}\n//--><!]]>`,
+    `/* recipe */\n${recipe}\n/* end */`,
+    `<!-- ${recipe} -->`,
+    `// recipe\n${recipe}`,
+  ]) {
+    const html = `<script type="application/ld+json">${script}</script>`;
+    assert.equal(extractRecipeFromHtml(html)?.name, 'Wrapped [v2] Cake', script);
+  }
+});
+
 test('extractRecipeFromHtml normalizes encoded schema text', () => {
   const recipe = extractRecipeFromHtml(`
     <html>

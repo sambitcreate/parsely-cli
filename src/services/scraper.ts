@@ -157,7 +157,7 @@ export function findRecipeJson(scripts: string[]): Record<string, unknown> | nul
   for (const raw of scripts) {
     let data: unknown;
     try {
-      data = JSON.parse(cleanJsonLd(raw));
+      data = parseJsonLd(raw);
     } catch {
       continue;
     }
@@ -450,12 +450,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
 
-function cleanJsonLd(raw: string): string {
-  return raw
-    .trim()
-    .replace(/^<!--/u, '')
-    .replace(/-->$/u, '')
-    .trim();
+/** Parse a JSON-LD block, cutting it out of comment or CDATA markers if needed. */
+function parseJsonLd(raw: string): unknown {
+  try {
+    return JSON.parse(raw);
+  } catch {
+    const text = raw.match(/^[^[{]*<!\[CDATA\[([\s\S]*)\]\]>/u)?.[1] ?? raw;
+    const end = Math.max(text.lastIndexOf('}'), text.lastIndexOf(']'));
+    return JSON.parse(text.slice(Math.max(0, text.search(/[[{]/u)), end + 1));
+  }
 }
 
 function schemaTypeNames(value: unknown): string[] {
