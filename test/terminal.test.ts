@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PassThrough } from 'node:stream';
 import {
+  createFrameWriter,
   createSynchronizedWriteProxy,
   getRenderableHeight,
   resetDefaultTerminalBackground,
@@ -285,4 +286,43 @@ test('createSynchronizedWriteProxy wraps buffer writes and preserves callback si
   assert.equal(Buffer.from(calls[0].chunk).toString('utf8'), '\u001B[?2026hhello\u001B[?2026l');
   assert.equal(calls[1].chunk, '\u001B[?2026hworld\u001B[?2026l');
   assert.equal(calls[1].encoding, 'utf8');
+});
+
+function createScreen(columns: number, rows: number) {
+  const writes: string[] = [];
+  const stdout = { columns, rows, isTTY: true, write: (chunk: string) => writes.push(chunk) > 0 };
+  return { stdout, writes, ink: createFrameWriter(stdout as unknown as NodeJS.WriteStream) };
+}
+
+/** What Ink writes for a frame that follows one of `lines` lines. */
+const inkFrame = (lines: number, frame: string) =>
+  `${Array(lines).fill('\u001B[2K').join('\u001B[1A')}${lines > 0 ? '\u001B[G' : ''}${frame}\n`;
+
+test('createFrameWriter draws only the rows that changed and never moves past the last one', () => {
+  const { writes, ink } = createScreen(10, 3);
+  ink.write(inkFrame(0, 'one\ntwo\nthree'));
+  assert.equal(writes.pop(), '\u001B[2J\u001B[1;1H\u001B[Kone\u001B[2;1H\u001B[Ktwo\u001B[3;1H\u001B[Kthree');
+  ink.write(inkFrame(4, 'one\n2\nthree'));
+  assert.equal(writes.pop(), '\u001B[2;1H\u001B[K2');
+  ink.write(inkFrame(4, 'one'));
+  assert.equal(writes.pop(), '\u001B[2;1H\u001B[K\u001B[3;1H\u001B[K');
+});
+
+test('createFrameWriter draws everything again after a resize, cut to the new height', () => {
+  const { stdout, writes, ink } = createScreen(10, 3);
+  ink.write(inkFrame(0, 'one\ntwo\nthree'));
+  stdout.rows = 2;
+  // Ink clears the terminal, and the scrollback with it, when a frame is taller than the screen.
+  ink.write('\u001B[2J\u001B[3J\u001B[Hone\ntwo\nthree');
+  assert.equal(writes.pop(), '\u001B[2J\u001B[1;1H\u001B[Kone\u001B[2;1H\u001B[Ktwo');
+});
+
+test('createFrameWriter passes other sequences through and gives Ink one more row', () => {
+  const { writes, ink } = createScreen(10, 3);
+  ink.write(inkFrame(0, 'one'));
+  ink.write('\u001B[?25l');
+  assert.equal(writes.pop(), '\u001B[?25l');
+  ink.write(inkFrame(2, 'one'));
+  assert.equal(writes.pop(), '');
+  assert.equal(ink.rows, 4);
 });

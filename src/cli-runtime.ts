@@ -3,6 +3,7 @@ import { render } from 'ink';
 import { App, type AppProps } from './app.js';
 import type { Recipe } from './services/scraper.js';
 import {
+  createFrameWriter,
   createSynchronizedWriteProxy,
   resetDefaultTerminalBackground,
   shouldUseDisplayPalette,
@@ -35,8 +36,10 @@ export interface CliRuntimeDependencies {
   stdout?: NodeJS.WriteStream;
 }
 
-export const ENTER_ALT_SCREEN = '\u001B[?1049h\u001B[2J\u001B[H';
-export const EXIT_ALT_SCREEN = '\u001B[?1049l';
+// Rows fill the screen to its edge. Without line wrapping (mode 7), a character that the terminal draws
+// wider than expected cannot push the end of a row onto the next one.
+export const ENTER_ALT_SCREEN = '\u001B[?1049h\u001B[?7l\u001B[2J\u001B[H';
+export const EXIT_ALT_SCREEN = '\u001B[?7h\u001B[?1049l';
 
 export async function runCli(
   initialUrl?: string,
@@ -51,8 +54,8 @@ export async function runCli(
   const shouldUsePalette = dependencies.shouldUseDisplayPalette ?? shouldUseDisplayPalette;
   const wrapStdout = dependencies.createSynchronizedWriteProxy ?? createSynchronizedWriteProxy;
   const resetPalette = dependencies.resetDefaultTerminalBackground ?? resetDefaultTerminalBackground;
-  const inkStdout = useAltScreen && shouldUseSyncOutput(env)
-    ? wrapStdout(stdout)
+  const inkStdout = useAltScreen
+    ? createFrameWriter(shouldUseSyncOutput(env) ? wrapStdout(stdout) : stdout)
     : stdout;
 
   if (useAltScreen) {
