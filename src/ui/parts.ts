@@ -1,6 +1,6 @@
 import { createRequire } from 'node:module';
 import { getColorDepth, type ThemeMode } from '../theme.js';
-import { fitText, getWidth, graphemes } from '../utils/text-layout.js';
+import { fitText, getWidth, graphemes, takeWidth } from '../utils/text-layout.js';
 import type { Canvas } from './canvas.js';
 import type { Line } from './line-editor.js';
 
@@ -91,11 +91,9 @@ export function drawField(
   }
 
   const show = (text: string) => (masked ? graphemes(text).map(() => '\u2022') : graphemes(text));
-  const before = show(line.before);
-  while (getWidth(before.join('')) > room) before.shift();
+  const before = takeWidth(show(line.before).reverse(), room).reverse();
   const [under = ' ', ...after] = show(line.after);
   const column = canvas.text(x + 2, y + 1, before.join(''));
   const next = canvas.text(column, y + 1, under, { fg: 'onAction', bg: 'action' });
-  while (getWidth(after.join('')) > chipX - 1 - next) after.pop();
-  canvas.text(next, y + 1, after.join(''));
+  canvas.text(next, y + 1, takeWidth(after, chipX - 1 - next).join(''));
 }
