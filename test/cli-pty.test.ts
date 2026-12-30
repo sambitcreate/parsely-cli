@@ -1,13 +1,15 @@
 import test, { type TestContext } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { ENTER_ALT_SCREEN, EXIT_ALT_SCREEN } from '../src/cli-runtime.js';
 
 const repoRoot = fileURLToPath(new URL('..', import.meta.url));
 const cliPath = fileURLToPath(new URL('../src/cli.tsx', import.meta.url));
-const tsxPath = fileURLToPath(new URL('../node_modules/tsx/dist/cli.mjs', import.meta.url));
 
 // Node cannot open a pseudo terminal. Unlike script(1), Python's does not need a real one around it.
 const RUN_IN_PTY = 'import os, pty, sys; sys.exit(os.waitstatus_to_exitcode(pty.spawn(sys.argv[1:])))';
@@ -15,12 +17,22 @@ const skip = spawnSync('python3', ['-I', '-c', 'import pty']).status !== 0 && 'n
 
 /** Run the CLI with a pseudo terminal as its screen and, unless redirected, its keyboard. */
 function startInTerminal(t: TestContext, args: string) {
-  const command = `exec "${process.execPath}" "${tsxPath}" "${cliPath}" ${args}`;
+  // One process from the shell to the CLI, so its id is the one to send signals to.
+  const command = `echo "pid=$$"; exec "${process.execPath}" --import tsx "${cliPath}" ${args}`;
+  // Keep the start screen away from a real login and the real server.
+  const configDir = fs.mkdtempSync(path.join(os.tmpdir(), 'parsely-pty-'));
+  const { PARSELY_API_KEY: _key, ...env } = process.env;
   const child = spawn('python3', ['-I', '-c', RUN_IN_PTY, 'sh', '-c', command], {
     cwd: repoRoot,
-    env: { ...process.env, PARSELY_DISPLAY_PALETTE: '0', PARSELY_SYNC_OUTPUT: '0' },
+    env: {
+      ...env, PARSELY_DISPLAY_PALETTE: '0', PARSELY_SYNC_OUTPUT: '0', PARSELY_DISABLE_KEYCHAIN: '1',
+      PARSELY_API_URL: 'http://127.0.0.1:9', XDG_CONFIG_HOME: configDir,
+    },
   });
-  t.after(() => child.kill('SIGKILL'));
+  t.after(() => {
+    child.kill('SIGKILL');
+    fs.rmSync(configDir, { recursive: true, force: true });
+  });
 
   let output = '';
   let onOutput = () => {};
@@ -51,6 +63,14 @@ test('the UI opens in the alternate screen and Ctrl+C restores the terminal', { 
   await delay(1000);
   cli.press('\u0003');
   assert.equal(await cli.exitCode, 0);
+  assert.equal(cli.output().includes(EXIT_ALT_SCREEN), true);
+});
+
+test('a signal while the UI is open restores the terminal', { skip, timeout: 20_000 }, async (t) => {
+  const cli = startInTerminal(t, '');
+  await cli.see(ENTER_ALT_SCREEN);
+  process.kill(Number(/pid=(\d+)/.exec(cli.output())![1]), 'SIGTERM');
+  assert.equal(await cli.exitCode, 143);
   assert.equal(cli.output().includes(EXIT_ALT_SCREEN), true);
 });
 

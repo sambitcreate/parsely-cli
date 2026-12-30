@@ -153,7 +153,7 @@ const FRAME_START = /^(?:(?:\u001B\[2K(?:\u001B\[1A)?)+\u001B\[G|\u001B\[2J\u001
 
 /**
  * Ink erases the whole screen before it draws a frame, which flickers now that every cell has a
- * background. This draws over the last frame instead, and only the rows that changed.
+ * background. This draws over the last frame instead.
  * It never writes past the last row, so Ink does not need a spare one and is told there is one more.
  */
 export function createFrameWriter<T extends NodeJS.WriteStream>(stdout: T): T {
@@ -171,7 +171,9 @@ export function createFrameWriter<T extends NodeJS.WriteStream>(stdout: T): T {
     const rows = frame.replace(/\n$/, '').split('\n').slice(0, stdout.rows);
     for (let row = 0; row < Math.max(rows.length, shown.length); row += 1) {
       const line = rows[row] ?? '';
-      if (line !== shown[row]) output += `\u001B[${row + 1};1H\u001B[K${line}`;
+      // Rows that did not change are written again, in case a warning on stderr or a resize moved them.
+      // Only the others are cleared first, which would otherwise flicker.
+      output += `\u001B[${row + 1};1H${line === shown[row] ? '' : '\u001B[K'}${line}`;
     }
     shown = rows;
     return output;

@@ -298,14 +298,14 @@ function createScreen(columns: number, rows: number) {
 const inkFrame = (lines: number, frame: string) =>
   `${Array(lines).fill('\u001B[2K').join('\u001B[1A')}${lines > 0 ? '\u001B[G' : ''}${frame}\n`;
 
-test('createFrameWriter draws only the rows that changed and never moves past the last one', () => {
+test('createFrameWriter clears only the rows that changed and never moves past the last one', () => {
   const { writes, ink } = createScreen(10, 3);
   ink.write(inkFrame(0, 'one\ntwo\nthree'));
   assert.equal(writes.pop(), '\u001B[2J\u001B[1;1H\u001B[Kone\u001B[2;1H\u001B[Ktwo\u001B[3;1H\u001B[Kthree');
   ink.write(inkFrame(4, 'one\n2\nthree'));
-  assert.equal(writes.pop(), '\u001B[2;1H\u001B[K2');
+  assert.equal(writes.pop(), '\u001B[1;1Hone\u001B[2;1H\u001B[K2\u001B[3;1Hthree');
   ink.write(inkFrame(4, 'one'));
-  assert.equal(writes.pop(), '\u001B[2;1H\u001B[K\u001B[3;1H\u001B[K');
+  assert.equal(writes.pop(), '\u001B[1;1Hone\u001B[2;1H\u001B[K\u001B[3;1H\u001B[K');
 });
 
 test('createFrameWriter draws everything again after a resize, cut to the new height', () => {
@@ -317,12 +317,10 @@ test('createFrameWriter draws everything again after a resize, cut to the new he
   assert.equal(writes.pop(), '\u001B[2J\u001B[1;1H\u001B[Kone\u001B[2;1H\u001B[Ktwo');
 });
 
-test('createFrameWriter passes other sequences through and gives Ink one more row', () => {
+test('createFrameWriter passes other sequences through and tells Ink there is one more row', () => {
   const { writes, ink } = createScreen(10, 3);
   ink.write(inkFrame(0, 'one'));
   ink.write('\u001B[?25l');
   assert.equal(writes.pop(), '\u001B[?25l');
-  ink.write(inkFrame(2, 'one'));
-  assert.equal(writes.pop(), '');
   assert.equal(ink.rows, 4);
 });
