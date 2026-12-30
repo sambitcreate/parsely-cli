@@ -220,7 +220,7 @@ function getKeychain(options: CredentialStoreOptions): KeychainBackend | null {
   if (options.keychainBackend !== undefined) {
     return options.keychainBackend;
   }
-  if (options.env?.['PARSELY_DISABLE_KEYCHAIN'] === '1' || options.configDir) {
+  if ((options.env ?? process.env)['PARSELY_DISABLE_KEYCHAIN'] === '1' || options.configDir) {
     return null;
   }
   return createDefaultKeychainBackend(options.platform ?? process.platform);
