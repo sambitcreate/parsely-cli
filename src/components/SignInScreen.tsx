@@ -13,6 +13,8 @@ interface SignInView {
   line: Line;
   checking: boolean;
   problem: string;
+  /** The site to make a key on. */
+  host: string;
 }
 
 export function drawSignIn(width: number, height: number, mode: ThemeMode, view: SignInView): Canvas {
@@ -20,7 +22,7 @@ export function drawSignIn(width: number, height: number, mode: ThemeMode, view:
   drawHeader(canvas, 'signed-out');
   const panelWidth = Math.min(60, canvas.width - 4);
   const inner = panelWidth - 6;
-  const help = wrapText('Make a key in Settings on parsely.us, then paste it.', inner);
+  const help = wrapText(`Make a key in Settings on ${view.host}, then paste it.`, inner);
   const status = view.problem || (view.checking ? 'Checking the key\u2026' : '');
   const statusLines = status ? wrapText(status, inner) : [];
   const panelHeight = help.length + statusLines.length + 8;
@@ -47,11 +49,12 @@ export interface SignInScreenProps {
   height: number;
   /** A key pasted on the start screen, to use right away. */
   initialKey?: string;
+  host: string;
   onSignIn: (apiKey: string) => Promise<void>;
   onBack: () => void;
 }
 
-export function SignInScreen({ width, height, initialKey, onSignIn, onBack }: SignInScreenProps) {
+export function SignInScreen({ width, height, initialKey, host, onSignIn, onBack }: SignInScreenProps) {
   const mode = useContext(ThemeModeContext);
   const editor = useLineEditor(initialKey);
   const [checking, setChecking] = useState(false);
@@ -86,5 +89,5 @@ export function SignInScreen({ width, height, initialKey, onSignIn, onBack }: Si
     else if (!busy.current) editor.edit(input, key);
   });
 
-  return <Screen canvas={drawSignIn(width, height, mode, { line: editor.line, checking, problem })} />;
+  return <Screen canvas={drawSignIn(width, height, mode, { line: editor.line, checking, problem, host })} />;
 }

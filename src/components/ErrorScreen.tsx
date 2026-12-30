@@ -3,7 +3,7 @@ import { useInput } from 'ink';
 import type { ThemeMode } from '../theme.js';
 import { Canvas } from '../ui/canvas.js';
 import { drawHeader, drawKeys, themeHint, type AccountStatus } from '../ui/parts.js';
-import { wrapText } from '../utils/text-layout.js';
+import { fitText, wrapText } from '../utils/text-layout.js';
 import { Screen, ThemeModeContext } from './Screen.js';
 
 export function drawError(
@@ -14,12 +14,15 @@ export function drawError(
   drawHeader(canvas, view.account);
   const panelWidth = Math.min(72, canvas.width - 4);
   const inner = panelWidth - 6;
-  const lines = [
+  const all = [
     { text: 'Could not get this recipe', fg: 'error' as const, bold: true },
     ...wrapText(view.message, inner).map((text) => ({ text })),
     ...(view.tips.length > 0 ? [{ text: '' }] : []),
     ...view.tips.flatMap((tip) => wrapText(tip, inner, '\u2022 ', '  ')).map((text) => ({ text, fg: 'muted' as const })),
-  ].slice(0, Math.max(1, canvas.height - 7));
+  ];
+  const room = Math.max(1, canvas.height - 7);
+  const lines = all.slice(0, room);
+  if (all.length > room) lines.push({ text: fitText(`${lines.pop()!.text}\u2026`, inner) });
   const x = Math.floor((canvas.width - panelWidth) / 2);
   const y = Math.max(2, Math.floor((canvas.height - 3 - lines.length - 2) / 2));
 

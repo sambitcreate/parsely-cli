@@ -9,7 +9,7 @@ import { readTyped, StartScreen } from './components/StartScreen.js';
 import { useDisplayPalette } from './hooks/useDisplayPalette.js';
 import { useTerminalViewport } from './hooks/useTerminalViewport.js';
 import { connect, signIn } from './services/account.js';
-import { resolveApiBaseUrl } from './services/credentials.js';
+import { loadCredentials, resolveApiBaseUrl } from './services/credentials.js';
 import type { CookbookRecipeSummary, ParselyClient } from './services/parsely-client.js';
 import {
   copyToClipboard,
@@ -28,7 +28,7 @@ import {
 } from './theme.js';
 import type { AccountStatus } from './ui/parts.js';
 import { exitCodeForError, EXIT_CODES } from './utils/errors.js';
-import { sanitizeTerminalText } from './utils/helpers.js';
+import { getUrlHost, sanitizeTerminalText } from './utils/helpers.js';
 import {
   isCtrlShortcut,
   isDisplayCopyShortcut,
@@ -68,6 +68,20 @@ export interface AppProps {
   onExportRecipe?: (recipe: Recipe) => string;
 }
 
+/** Signing in again stays with the server of the last sign-in. */
+function getSignInUrl(apiUrl?: string): string {
+  return resolveApiBaseUrl(apiUrl, process.env, loadCredentials()?.apiUrl);
+}
+
+function getSignInHost(apiUrl?: string): string {
+  try {
+    return getUrlHost(getSignInUrl(apiUrl));
+  } catch {
+    // Signing in explains what is wrong with the address.
+    return 'parsely.us';
+  }
+}
+
 export function App({
   initialUrl,
   initialRecipe,
@@ -87,7 +101,10 @@ export function App({
   const [account, setAccount] = useState<AccountStatus>('checking');
   const [recent, setRecent] = useState<CookbookRecipeSummary[] | null>(null);
   const [cookbookProblem, setCookbookProblem] = useState<string>();
+  const [startNotice, setStartNotice] = useState<string>();
+  const [cookbookVersion, setCookbookVersion] = useState(0);
   const [pastedKey, setPastedKey] = useState<string>();
+  const [signInHost, setSignInHost] = useState('');
   const [recipe, setRecipe] = useState<Recipe | null>(initialRecipe ?? null);
   const [scrapeStatus, setScrapeStatus] = useState<ScrapeStatus | null>(null);
   const [error, setError] = useState('');
@@ -97,11 +114,14 @@ export function App({
   const client = useRef<ParselyClient | null>(null);
   const cookbookLoad = useRef<AbortController | null>(null);
   const cookbookStale = useRef(true);
+  const searched = useRef(new Map<string, CookbookRecipeSummary[]>());
   const activeScrapeController = useRef<AbortController | null>(null);
   const lastParseResult = useRef<ParsePipelineResult | null>(null);
   const initialScrapeStarted = useRef(false);
   const hasManualThemeOverride = useRef(false);
   const savingInFlight = useRef(false);
+  const shownRecipe = useRef(recipe);
+  shownRecipe.current = recipe;
 
   useDisplayPalette(resolveColor('canvas', 0.5, themeMode, getColorDepth()));
 
@@ -110,6 +130,7 @@ export function App({
     const controller = new AbortController();
     cookbookLoad.current = controller;
     cookbookStale.current = false;
+    searched.current.clear();
     setCookbookProblem(undefined);
     try {
       client.current = connect({ apiUrl });
@@ -132,14 +153,24 @@ export function App({
   // The server allows a limited number of requests an hour, so ask again only when the list changed.
   useEffect(() => {
     if (phase === 'idle' && cookbookStale.current) void loadCookbook();
-  }, [phase, loadCookbook]);
+  }, [phase, cookbookVersion, loadCookbook]);
+
+  /** A rejected key shows when the list is loaded again, and the start screen then offers to sign in. */
+  const noteAuthError = useCallback((err: unknown) => {
+    if (exitCodeForError(err) === EXIT_CODES.auth) cookbookStale.current = true;
+  }, []);
 
   useEffect(() => () => cookbookLoad.current?.abort(), []);
 
   const searchCookbook = useCallback(async (query: string, signal: AbortSignal) => {
-    const result = await client.current?.searchRecipes(query, RECENT_RECIPES, signal);
-    return result?.recipes ?? [];
-  }, []);
+    try {
+      const result = await client.current?.searchRecipes(query, RECENT_RECIPES, signal);
+      return result?.recipes ?? [];
+    } catch (err) {
+      if (!signal.aborted && exitCodeForError(err) === EXIT_CODES.auth) void loadCookbook();
+      throw err;
+    }
+  }, [loadCookbook]);
 
   const handleToggleTheme = useCallback(() => {
     hasManualThemeOverride.current = true;
@@ -155,6 +186,7 @@ export function App({
     cancelActiveScrape();
     const controller = new AbortController();
     activeScrapeController.current = controller;
+    setStartNotice(undefined);
     return controller;
   }, [cancelActiveScrape]);
 
@@ -193,6 +225,7 @@ export function App({
         return;
       }
 
+      noteAuthError(err);
       setError(errorMessage(err, 'Failed to parse recipe'));
       setPhase('error');
     } finally {
@@ -200,7 +233,7 @@ export function App({
         activeScrapeController.current = null;
       }
     }
-  }, [apiUrl, folder, startRequest]);
+  }, [apiUrl, folder, noteAuthError, startRequest]);
 
   const handleOpen = useCallback(async (summary: CookbookRecipeSummary) => {
     if (!client.current) return;
@@ -225,21 +258,24 @@ export function App({
       setPhase('display');
     } catch (err) {
       if (controller.signal.aborted) return;
+      noteAuthError(err);
       setError(errorMessage(err, 'Could not open this recipe.'));
       setPhase('error');
     }
-  }, [startRequest]);
+  }, [noteAuthError, startRequest]);
 
   const handleSignIn = useCallback(async (apiKey: string) => {
     if (process.env['PARSELY_API_KEY']?.trim()) {
       throw new Error('PARSELY_API_KEY is set in your shell and is used instead of a saved key. Unset it first.');
     }
-    await signIn(apiKey, { baseUrl: resolveApiBaseUrl(apiUrl) });
+    const { signal } = startRequest();
+    await signIn(apiKey, { baseUrl: getSignInUrl(apiUrl), signal });
     setRecent(null);
     await loadCookbook();
+    if (signal.aborted) return;
     setPastedKey(undefined);
     setPhase((current) => (current === 'sign-in' ? 'idle' : current));
-  }, [apiUrl, loadCookbook]);
+  }, [apiUrl, loadCookbook, startRequest]);
 
   /** Back to the start screen. After a failure it still holds what was typed. */
   const handleBack = useCallback(() => {
@@ -252,7 +288,9 @@ export function App({
   }, [cancelActiveScrape, phase]);
 
   const handleSave = useCallback(async () => {
-    if (!recipe || savingInFlight.current) {
+    if (!recipe) return;
+    if (savingInFlight.current) {
+      setActionNotice({ tone: 'info', message: 'Still saving\u2026' });
       return;
     }
 
@@ -281,9 +319,10 @@ export function App({
         : await saveDisplayedRecipe(context, { apiUrl, folder });
 
       cookbookStale.current = true;
-      setRecipe((prev) => prev
-        ? { ...prev, saved: true, recipeId: saved.recipeId ?? prev.recipeId, isPrivate: saved.isPrivate }
-        : prev);
+      setCookbookVersion((version) => version + 1);
+      // Another recipe can be on screen by now.
+      if (shownRecipe.current !== recipe) return;
+      setRecipe({ ...recipe, saved: true, recipeId: saved.recipeId ?? recipe.recipeId, isPrivate: saved.isPrivate });
       setActionNotice({
         tone: 'success',
         message: saved.isPrivate
@@ -291,14 +330,14 @@ export function App({
           : 'Saved to your Parsely cookbook.',
       });
     } catch (err) {
-      setActionNotice({
-        tone: 'error',
-        message: errorMessage(err, 'Failed to save recipe.'),
-      });
+      noteAuthError(err);
+      const message = errorMessage(err, 'Failed to save recipe.');
+      if (shownRecipe.current === recipe) setActionNotice({ tone: 'error', message });
+      else setStartNotice(`${recipe.name?.trim() || 'The recipe'} was not saved. ${message}`);
     } finally {
       savingInFlight.current = false;
     }
-  }, [apiUrl, currentUrl, folder, onSaveRecipe, recipe]);
+  }, [apiUrl, currentUrl, folder, noteAuthError, onSaveRecipe, recipe]);
 
   const handleCopy = useCallback(() => {
     if (!recipe) return;
@@ -387,16 +426,25 @@ export function App({
   const size = { width, height: renderHeight };
   const typed = readTyped(currentUrl);
 
+  const getTitle = () => {
+    if (opening) return `Opening ${opening.title}`;
+    // An API key given by mistake must not be shown.
+    if (typed.kind === 'key') return 'Getting the recipe';
+    return `Getting the recipe from ${typed.kind === 'recipe' ? typed.from : currentUrl}`;
+  };
+
   const renderPhase = () => {
     switch (phase) {
       case 'sign-in':
-        return <SignInScreen {...size} initialKey={pastedKey} onSignIn={handleSignIn} onBack={handleBack} />;
+        return (
+          <SignInScreen {...size} initialKey={pastedKey} host={signInHost} onSignIn={handleSignIn} onBack={handleBack} />
+        );
       case 'scraping':
         return (
           <LoadingScreen
             {...size}
             account={account}
-            title={opening ? `Opening ${opening.title}` : `Getting the recipe from ${typed.kind === 'recipe' ? typed.from : currentUrl}`}
+            title={getTitle()}
             status={scrapeStatus}
             onBack={handleBack}
           />
@@ -421,12 +469,17 @@ export function App({
             account={account}
             recent={recent}
             problem={cookbookProblem}
+            notice={startNotice}
             initialText={currentUrl}
+            searched={searched.current}
             search={searchCookbook}
             onGetRecipe={(input) => void handleScrape(input)}
             onOpenRecipe={(summary) => void handleOpen(summary)}
-            onSignIn={(apiKey) => {
+            onRetry={() => void loadCookbook()}
+            onSignIn={({ apiKey, text = '' }) => {
               setPastedKey(apiKey);
+              setCurrentUrl(text);
+              setSignInHost(getSignInHost(apiUrl));
               setPhase('sign-in');
             }}
           />

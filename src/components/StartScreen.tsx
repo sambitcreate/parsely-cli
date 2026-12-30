@@ -1,4 +1,4 @@
-import React, { useContext, useEffect, useRef, useState } from 'react';
+import React, { useContext, useEffect, useState } from 'react';
 import { useInput } from 'ink';
 import { useLineEditor } from '../hooks/useLineEditor.js';
 import { PARSELY_API_KEY_PREFIX } from '../services/credentials.js';
@@ -10,13 +10,15 @@ import { drawField, drawHeader, drawKeys, drawLogo, themeHint, type AccountStatu
 import { formatMinutes, getUrlHost, normalizeRecipeUrl, sanitizeTerminalText } from '../utils/helpers.js';
 import { looksLikeLocalFilePath } from '../utils/input.js';
 import { isCtrlShortcut } from '../utils/shortcuts.js';
-import { fitText, getWidth, wrapText } from '../utils/text-layout.js';
+import { fitLines, fitText, getWidth, wrapText } from '../utils/text-layout.js';
 import { Screen, ThemeModeContext } from './Screen.js';
 
 const MAX_WIDTH = 60;
 const MAX_ROWS = 6;
 const SEARCH_DELAY_MS = 350;
 const MIN_SEARCH_LENGTH = 2;
+/** The most the server accepts. */
+const MAX_SEARCH_LENGTH = 200;
 
 export type Typed =
   | { kind: 'nothing' }
@@ -56,6 +58,8 @@ export interface StartView {
   loading: boolean;
   /** Something went wrong, in place of an empty list. */
   problem?: string;
+  /** What happened to a recipe after it was left. */
+  notice?: string;
 }
 
 function drawRecipes(canvas: Canvas, x: number, y: number, width: number, view: StartView): void {
@@ -63,13 +67,13 @@ function drawRecipes(canvas: Canvas, x: number, y: number, width: number, view: 
   const wide = width === MAX_WIDTH;
   const inner = width - 6;
   const heading = typed.kind === 'search' ? 'In your cookbook' : 'Recent';
-  const room = Math.max(1, Math.min(MAX_ROWS, canvas.height - y - 6));
+  const room = Math.max(1, Math.min(MAX_ROWS, canvas.height - y - (view.notice ? 8 : 6)));
 
   if (recipes.length === 0) {
     const message = view.problem
       ?? (view.loading ? 'Loading\u2026'
         : typed.kind === 'search' ? `Nothing saved matches "${typed.query}".` : 'No recipes yet. Paste a link to get your first one.');
-    const lines = wrapText(message, inner).slice(0, room);
+    const lines = fitLines(wrapText(message, inner), room, inner);
     canvas.panel(x, y, width, lines.length + 3, 'panel');
     canvas.text(x + 3, y + 1, heading, { fg: 'muted' });
     lines.forEach((line, index) => canvas.text(x + 3, y + 2 + index, line, { fg: view.problem ? 'error' : 'ink' }));
@@ -122,6 +126,7 @@ export function drawStart(width: number, height: number, mode: ThemeMode, view: 
   y += 3;
 
   let enter = '';
+  let signInHidden = false;
   if (typed.kind === 'recipe' || typed.kind === 'key') {
     const [label, action] = typed.kind === 'key'
       ? ['Sign in with this key', 'sign in']
@@ -142,15 +147,21 @@ export function drawStart(width: number, height: number, mode: ThemeMode, view: 
     }
     canvas.panel(panelX, y, panelWidth, lines.length + 4, 'panel');
     lines.forEach((line, index) => canvas.text(panelX + 3, y + 1 + index, line, { fg: view.problem ? 'error' : 'ink' }));
+    signInHidden = y + lines.length + 2 >= canvas.height - 2;
     canvas.text(panelX + 3, y + lines.length + 2, ' ctrl+l sign in ', { fg: 'onAction', bg: 'action', bold: true });
   } else {
     drawRecipes(canvas, x, y, boxWidth, view);
     if (view.recipes.length > 0) enter = 'open';
+    else if (view.problem && typed.kind === 'nothing') enter = 'try again';
+  }
+  if (view.notice && canvas.height >= 14) {
+    canvas.center(canvas.height - 4, fitText(view.notice, canvas.width - 4), { fg: 'error', bold: true });
   }
 
   drawKeys(canvas, [
     ...(enter === 'open' ? [['\u2191\u2193', 'choose'] as KeyHint] : []),
     ...(enter ? [['enter', enter] as KeyHint] : []),
+    ...(signInHidden ? [['ctrl+l', 'sign in'] as KeyHint] : []),
     ...(typed.kind === 'nothing' ? [] : [['esc', 'clear'] as KeyHint]),
     ...themeHint(mode),
     ['ctrl+c', 'exit'],
@@ -165,17 +176,22 @@ export interface StartScreenProps {
   /** The newest recipes, or null while they load. */
   recent: CookbookRecipeSummary[] | null;
   problem?: string;
-  /** What was typed before a recipe that could not be opened. */
+  notice?: string;
+  /** What was typed before leaving this screen. */
   initialText?: string;
+  /** Results of earlier searches. */
+  searched: Map<string, CookbookRecipeSummary[]>;
   search: (query: string, signal: AbortSignal) => Promise<CookbookRecipeSummary[]>;
   onGetRecipe: (input: string) => void;
   onOpenRecipe: (recipe: CookbookRecipeSummary) => void;
-  /** With a key when one was typed here. */
-  onSignIn: (apiKey?: string) => void;
+  /** Loads the recent list again after it failed. */
+  onRetry: () => void;
+  /** With the typed text, which is either a key or something to keep for later. */
+  onSignIn: (typed: { apiKey?: string; text?: string }) => void;
 }
 
 export function StartScreen({
-  width, height, account, recent, problem, initialText, search, onGetRecipe, onOpenRecipe, onSignIn,
+  width, height, account, recent, problem, notice, initialText, searched, search, onGetRecipe, onOpenRecipe, onRetry, onSignIn,
 }: StartScreenProps) {
   const mode = useContext(ThemeModeContext);
   const editor = useLineEditor(initialText);
@@ -183,12 +199,15 @@ export function StartScreen({
   const query = account === 'signed-in' && typed.kind === 'search' ? typed.query : '';
   const [found, setFound] = useState<{ query: string; recipes: CookbookRecipeSummary[]; problem?: string }>();
   const [selectedId, setSelectedId] = useState<string>();
-  const searched = useRef(new Map<string, CookbookRecipeSummary[]>());
 
   useEffect(() => {
     // The recent list answers short searches. The server allows a limited number of requests an hour.
     if (query.length < MIN_SEARCH_LENGTH) return undefined;
-    const known = searched.current.get(query);
+    if (query.length > MAX_SEARCH_LENGTH) {
+      setFound({ query, recipes: [], problem: 'That is too long to search for. Paste a link or a file path.' });
+      return undefined;
+    }
+    const known = searched.get(query);
     if (known) {
       setFound({ query, recipes: known });
       return undefined;
@@ -196,7 +215,7 @@ export function StartScreen({
     const controller = new AbortController();
     const timer = setTimeout(() => {
       search(query, controller.signal).then((recipes) => {
-        searched.current.set(query, recipes);
+        searched.set(query, recipes);
         if (!controller.signal.aborted) setFound({ query, recipes });
       }, (error: unknown) => {
         if (controller.signal.aborted) return;
@@ -207,7 +226,7 @@ export function StartScreen({
       clearTimeout(timer);
       controller.abort();
     };
-  }, [query, search]);
+  }, [query, search, searched]);
 
   const local = (recent ?? []).filter((recipe) => !query || matches(recipe, query));
   const answer = query && found?.query === query ? found : undefined;
@@ -217,7 +236,7 @@ export function StartScreen({
 
   useInput((input, key) => {
     if (isCtrlShortcut(input, key, 'l')) {
-      if (account === 'signed-out') onSignIn();
+      if (account === 'signed-out') onSignIn({ text: editor.current() });
       return;
     }
     if (key.escape) {
@@ -238,7 +257,8 @@ export function StartScreen({
     const text = editor.current().trim();
     const now = readTyped(text);
     if (now.kind === 'recipe') onGetRecipe(text);
-    else if (now.kind === 'key') onSignIn(text);
+    else if (now.kind === 'key') onSignIn({ apiKey: text });
+    else if (now.kind === 'nothing' && account === 'signed-in' && problem && recipes.length === 0) onRetry();
     // Enter can arrive before the list for the latest letters is drawn. Open only what is on screen.
     else if (account === 'signed-in' && text === editor.text.trim() && recipes[selected]) onOpenRecipe(recipes[selected]);
   });
@@ -252,7 +272,8 @@ export function StartScreen({
         recipes,
         selected,
         loading: query.length >= MIN_SEARCH_LENGTH ? !answer : !problem && recent === null,
-        problem: answer?.problem ?? problem,
+        problem: answer ? answer.problem : problem,
+        notice,
       })}
     />
   );

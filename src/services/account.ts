@@ -25,11 +25,12 @@ export function connect(options: AccountOptions & { apiUrl?: string } = {}): Par
 /** Checks the key with the server, and stores it only when it works. */
 export async function signIn(
   apiKey: string,
-  { baseUrl, credentialOptions, fetchImpl }: AccountOptions & { baseUrl: string },
+  { baseUrl, credentialOptions, fetchImpl, signal }: AccountOptions & { baseUrl: string; signal?: AbortSignal },
 ): Promise<{ connection: ConnectionStatusResult; saved: ReturnType<typeof saveCredentials> }> {
   const client = new ParselyClient({ apiKey, baseUrl, fetchImpl });
-  await client.initialize();
-  const connection = await client.checkConnectionStatus();
+  await client.initialize(signal);
+  const connection = await client.checkConnectionStatus(signal);
+  signal?.throwIfAborted();
   const saved = saveCredentials(
     apiKey,
     baseUrl === DEFAULT_PARSELY_API_URL ? undefined : baseUrl,

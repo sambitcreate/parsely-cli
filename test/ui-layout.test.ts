@@ -29,6 +29,17 @@ function summary(title: string, fields: Partial<CookbookRecipeSummary> = {}): Co
   };
 }
 
+test('a long line with a wide character under the cursor is drawn, and quickly', () => {
+  const started = performance.now();
+  for (const before of ['a'.repeat(52), 'a'.repeat(5000), '日'.repeat(5000)]) {
+    const view = drawStart(80, 24, 'light', {
+      account: 'signed-in', line: { before, after: '日本' }, typed: readTyped('soup'), recipes: [], selected: 0, loading: false,
+    }).toString();
+    assert.match(view, /日/);
+  }
+  assert.ok(performance.now() - started < 2000);
+});
+
 function start(typed: string, view: Partial<StartView> = {}, width = 96, height = 26): string {
   return drawStart(width, height, 'light', {
     account: 'signed-in', line: { before: typed, after: '' }, typed: readTyped(typed), recipes: [], selected: 0, loading: false, ...view,
@@ -61,7 +72,7 @@ test('every screen fills its rows exactly, whatever the size and the characters'
         drawStart(width, height, 'light', { ...view, recipes }),
         drawStart(width, height, 'light', { ...view, recipes: [], account: 'signed-out', problem: notice.message }),
         drawStart(width, height, 'light', { ...view, recipes, typed: readTyped('https://example.com/a') }),
-        drawSignIn(width, height, 'dark', { line: view.line, checking: false, problem: notice.message }),
+        drawSignIn(width, height, 'dark', { line: view.line, checking: false, problem: notice.message, host: 'parsely.us' }),
         drawLoading(width, height, 'dark', { account: 'signed-in', title: `Opening ${awkward.name}`, detail: 'Reading' }),
         drawError(width, height, 'dark', { account: 'checking', message: notice.message, tips: ['Try again.'] }),
         drawRecipe(width, height, 'light', { recipe: awkward, notice }),
@@ -118,7 +129,7 @@ test('a typed key is never shown', () => {
   assert.doesNotMatch(start(key), /parsely_mcp|aaa|bbb/);
   assert.match(start(key), /Sign in with this key/);
   const line = { before: key, after: '' };
-  assert.doesNotMatch(drawSignIn(96, 26, 'light', { line, checking: false, problem: '' }).toString(), /parsely_mcp|aaa|bbb/);
+  assert.doesNotMatch(drawSignIn(96, 26, 'light', { line, checking: false, problem: '', host: 'parsely.us' }).toString(), /parsely_mcp|aaa|bbb/);
 });
 
 test('a long list and a long line scroll to keep the choice and the cursor in view', () => {
@@ -142,13 +153,15 @@ test('recipe view shows the yield in words, the video, nutrition, and notes', ()
     ...baseRecipe,
     servings: 20,
     yieldText: '2 pies',
+    notes: 'Freezes well.',
+    tags: ['one', 'two', 'three', 'four', 'five', 'six'],
     video: { contentUrl: null, embedUrl: 'https://example.com/v/1' },
     nutrition: { calories: '400 kcal', proteinContent: '20 g' },
     personalNotes: 'Less salt.\nMore basil.',
   };
   for (const width of [54, 132]) {
     const view = pages({ recipe, sourceUrl: 'https://www.example.com/pie' }, width, 60)[0]!;
-    for (const text of ['Servings 20', 'Yield 2 pies', 'https://example.com/v/1', 'Calories 400 kcal', 'Protein 20 g', 'My notes', 'Less salt.', 'More basil.', 'example.com']) {
+    for (const text of ['Servings 20', 'Yield 2 pies', 'https://example.com/v/1', 'Calories 400 kcal', 'Protein 20 g', 'Freezes well.', 'six', 'My notes', 'Less salt.', 'More basil.', 'example.com']) {
       assert.ok(view.includes(text), `${text} at ${width}`);
     }
   }
@@ -183,6 +196,17 @@ test('a long error stays readable next to the recipe', () => {
   const view = drawRecipe(96, 26, 'light', { recipe: baseRecipe, notice: { tone: 'error', message } }).toString();
   assert.ok(view.replace(/\s+/g, ' ').includes(message));
   assert.match(view, /Cookbook \/ Weeknight Pasta/);
+});
+
+test('what is cut says so, and signing in stays possible in a short window', () => {
+  const message = 'word '.repeat(200);
+  const recipe = drawRecipe(44, 24, 'light', { recipe: baseRecipe, notice: { tone: 'error', message } }).toString();
+  assert.match(recipe, /word\u2026/);
+  assert.match(drawError(80, 15, 'light', { account: 'signed-in', message, tips: [] }).toString(), /word\u2026/);
+  for (let height = 11; height < 30; height += 1) {
+    const problem = 'Parsely rejected this API key. It may have been revoked. Run `parsely login` with a new key.';
+    assert.match(start('', { account: 'signed-out', problem }, 80, height), /ctrl\+l sign in/, `height ${height}`);
+  }
 });
 
 test('leadingAmount finds the amount and leaves the ingredient', () => {

@@ -8,7 +8,7 @@ import type { ThemeMode } from '../theme.js';
 import { Canvas, type Span, type TextStyle } from '../ui/canvas.js';
 import { drawKeys, themeHint, type KeyHint } from '../ui/parts.js';
 import { formatMinutes, getUrlHost } from '../utils/helpers.js';
-import { fitText, getWidth, wrapText } from '../utils/text-layout.js';
+import { fitLines, fitText, getWidth, wrapText } from '../utils/text-layout.js';
 import { Screen, ThemeModeContext } from './Screen.js';
 
 const SIDE_BY_SIDE_WIDTH = 84;
@@ -109,7 +109,7 @@ function aboutRows(recipe: Recipe, sourceUrl: string | undefined, width: number)
 
   return [
     ...wrapped(recipe.name?.trim() || 'Untitled recipe', width, { bold: true }),
-    ...(recipe.tags?.length ? wrapped(recipe.tags.slice(0, 5).join(', '), width, { fg: 'accent' }) : []),
+    ...(recipe.tags?.length ? wrapped(recipe.tags.join(', '), width, { fg: 'accent' }) : []),
     [],
     ...fields(facts, width),
     ...(source ? wrapped(source, width, { fg: 'muted' }) : []),
@@ -165,7 +165,7 @@ function layOut(width: number, height: number, { recipe, sourceUrl, notice }: Re
   const title = fitText(recipe.name?.trim() || 'Untitled recipe', width - 4 - getWidth(back));
   // A short notice sits beside the title. A long one gets its own rows, because errors say what to do.
   const beside = notice && getWidth(notice.message) + getWidth(back) + 20 < width ? fitText(notice.message, width) : '';
-  const noticeRows = notice && !beside ? wrapText(notice.message, width - 4).slice(0, 3) : [];
+  const noticeRows = notice && !beside ? fitLines(wrapText(notice.message, width - 4), Math.max(3, Math.floor(height / 4)), width - 4) : [];
   const top = 2 + noticeRows.length + (height >= 16 ? 1 : 0);
   const panelHeight = Math.max(3, height - top - 2 - (height >= 16 ? 1 : 0));
 
