@@ -60,7 +60,7 @@ Every screen has a `draw…` function that returns a `Canvas`, and a component t
 
 - The CLI uses the terminal alternate screen while Parsely is open.
 - `src/cli-runtime.ts` owns alternate-screen entry/exit, stdout wrapping, and shutdown cleanup. Keep that behavior out of `src/cli.tsx` and out of the React tree.
-- Ink clears the whole terminal, scrollback included, when its output fills the screen. `createFrameWriter` in `src/utils/terminal.ts` reports one more row to Ink than there is, and redraws only the rows that changed.
+- Ink clears the whole terminal, scrollback included, when its output fills the screen. `createFrameWriter` in `src/utils/terminal.ts` reports one more row to Ink than there is, and writes each frame over the last one. It clears only the rows that changed, but writes all of them, so a warning on stderr cannot leave the screen broken.
 - Synchronized output defaults on only for Ghostty, WezTerm, and Kitty-compatible terminals unless `PARSELY_SYNC_OUTPUT` overrides it.
 - `src/hooks/useDisplayPalette.ts` applies the active app background from the root `App` tree when palette support is enabled, and runtime cleanup resets the terminal default background on exit.
 - `Ctrl+C` should abort any in-flight scrape before exit.

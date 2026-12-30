@@ -259,7 +259,7 @@ Each screen is a function that draws on a grid of cells, and a component that ha
 - `services/account.ts` — signing in and connecting to the cookbook
 - `cli-runtime.ts` — owns alternate-screen entry/exit, synchronized stdout proxying, and terminal cleanup outside the React tree
 - `useTerminalViewport` — terminal sizing and resize tracking
-- `utils/terminal.ts` — terminal compatibility detection, synchronized output, palette control, and a writer that redraws only the rows that changed
+- `utils/terminal.ts` — terminal compatibility detection, synchronized output, palette control, and a writer that draws each frame over the last one
 
 ### Tests
 

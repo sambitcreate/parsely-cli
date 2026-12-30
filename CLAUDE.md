@@ -60,7 +60,7 @@ The browser path now uses a more browser-like Puppeteer configuration (`userAgen
 - `src/cli-runtime.ts` enters the terminal alternate screen before rendering Ink, restores it after exit, and explicitly resets the terminal background color on shutdown
 - `src/cli-runtime.ts` enables synchronized output in terminals that are known to support DECSET 2026 reliably (`ghostty`, `WezTerm`, and Kitty-style `TERM` values)
 - `useTerminalViewport()` reads live terminal width/height from Ink stdout and updates layout on resize
-- `createFrameWriter` in `src/utils/terminal.ts` tells Ink the terminal has one more row than it does, so Ink never clears the whole screen, and redraws only the rows that changed
+- `createFrameWriter` in `src/utils/terminal.ts` tells Ink the terminal has one more row than it does, so Ink never clears the whole screen, and writes each frame over the last one, clearing only the rows that changed
 - `src/utils/terminal.ts` also gates advanced terminal features by environment so palette changes are enabled only for terminals we explicitly support, and are disabled inside multiplexers such as `tmux` and `screen`
 - Screens leave out what does not fit: first the logo, then tags, then shortcuts
 - `src/ui/line-editor.ts` strips pasted line breaks and escape sequences. `src/components/StartScreen.tsx` decides whether the text is a link, a file, a search, or an API key
@@ -100,7 +100,7 @@ The browser path now uses a more browser-like Puppeteer configuration (`userAgen
 | `test/canvas.test.ts`, `test/line-editor.test.ts` | Wide characters, and editing keys |
 | `test/terminal.test.ts` | Terminal compatibility matrix, palette/sync helpers, and the frame writer |
 | `test/cli-runtime.test.ts` | CLI runtime unit tests with mock stdout and render |
-| `test/cli-pty.test.ts` | PTY integration tests for the alternate screen, Ctrl+C, and stdin without a keyboard (uses python3) |
+| `test/cli-pty.test.ts` | PTY integration tests for the alternate screen, Ctrl+C, signals, and stdin without a keyboard (uses python3) |
 | `test/shortcuts.test.ts` | Keyboard shortcut coverage for ctrl chords, display quit, and theme toggle |
 | `test/text-layout.test.ts` | Text wrapping coverage for titles and numbered instruction layout |
 
@@ -129,7 +129,7 @@ npm test               # Run helper and scraper unit tests
 - **Phase-based state** — A simple state machine (`idle | sign-in | scraping | display | error`) keeps the UI predictable.
 - **Dedicated phase screens** — Idle, scraping, display, and error are intentionally different layouts rather than variants of one shared shell.
 - **Alternate screen shell** — Parsely behaves like a focused terminal app, not a command that leaves the UI in shell history. The screen switch is handled in `src/cli-runtime.ts`, outside the React tree, to avoid corrupting Ink's render cycle.
-- **Stable repaint path** — Ink v5 clears the whole terminal when rendered output fills the viewport, so `createFrameWriter` keeps Ink on incremental updates and writes only the changed rows. This also reduces flicker in terminals like Ghostty.
+- **Stable repaint path** — Ink v5 clears the whole terminal when rendered output fills the viewport, so `createFrameWriter` keeps Ink on incremental updates and writes each frame over the last one. Unchanged rows are written too, which repairs the screen after a warning on stderr or a resize. Never clearing them also reduces flicker in terminals like Ghostty.
 - **Theme at the app root** — The active palette is applied once from `App` so all screens share the same background and theme toggle behavior.
 - **Conservative terminal capability detection** — Palette updates are enabled only for terminals we explicitly recognize as safe defaults, and synchronized output is narrower still. Multiplexers and embedded terminals are treated as opt-in to avoid protocol regressions.
 - **Synchronized output** — Parsely wraps Ink's stdout with DECSET 2026 escape codes only for terminals we explicitly trust for it by default: Ghostty, WezTerm, and Kitty-style `TERM` values. `PARSELY_SYNC_OUTPUT=1` forces this on and `PARSELY_SYNC_OUTPUT=0` disables it.
@@ -177,6 +177,6 @@ The current suite covers runtime and helper behavior rather than deep Ink snapsh
 - `test/theme.test.ts` covers theme detection and `Ctrl+T` toggle helpers
 - `test/terminal.test.ts` covers render-height buffering, synchronized-output detection, palette detection, and env-matrix compatibility cases for common macOS and Linux terminals
 - `test/cli-runtime.test.ts` covers alt-screen lifecycle, palette reset, and synchronized stdout injection
-- `test/cli-pty.test.ts` covers alt-screen entry/exit, Ctrl+C, and stdin without a keyboard under a real PTY from Python's `pty` module (skipped without `python3`)
+- `test/cli-pty.test.ts` covers alt-screen entry/exit, Ctrl+C, signals, and stdin without a keyboard under a real PTY from Python's `pty` module (skipped without `python3`)
 - `test/shortcuts.test.ts` covers phase-relevant shortcut helpers
 - `test/text-layout.test.ts` covers title wrapping and hanging indentation for steps

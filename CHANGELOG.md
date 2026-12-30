@@ -24,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - `PARSELY_DISABLE_KEYCHAIN=1` now also applies to the terminal UI.
 - `Ctrl+C` works when it arrives together with other keys.
+- Stopping the terminal UI with a signal, or a crash, brings back the normal screen.
+- A save that finishes after you left the recipe no longer marks the next recipe as saved, and a failed one is reported on the start screen.
 - A server without link parsing is no longer reported as missing the CLI connection.
 - Addresses that start with `HTTPS://` in capitals are accepted.
 - Recipe data wrapped in CDATA or comment markers is read.
