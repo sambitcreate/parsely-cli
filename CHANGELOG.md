@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.1.0] - 2026-12-30
+
 ### Added
 - The start screen lists your newest recipes and searches your cookbook as you type.
 - Sign in from the start screen with `Ctrl+L`, or by pasting a Parsely API key into the field.
