@@ -8,16 +8,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- The start screen lists your newest recipes and searches your cookbook as you type.
+- Sign in from the start screen with `Ctrl+L`, or by pasting a Parsely API key into the field.
 - `imageUrl` in the JSON output of recipes parsed on your machine.
 - Ingredient and step sections in the recipe view and in Markdown, and a `section` field on each ingredient and instruction in JSON.
 - The recipe video and the yield in words, such as "12 muffins", in the recipe view and in Markdown. `yieldText` and `video` in JSON are filled for pages parsed on your machine too.
 - Links shared through Google, Facebook, Instagram, Outlook, YouTube, DuckDuckGo, PrintFriendly, or JustTheRecipe, and AMP links, open the recipe they point to.
 
 ### Changed
+- The terminal UI has a new design in the colors of the Parsely web app, with a smaller logo and straight-edged panels. Terminals with 256 or 16 colors get their own versions of it.
+- `Esc` goes back instead of quitting. In a recipe, `q` quits.
 - Tracking parameters such as `utm_source` and `fbclid` are removed from recipe addresses.
 - The OpenAI fallback reads the text of the page, its titles and descriptions, and its recipe data, instead of the first 120,000 characters of HTML.
 
 ### Fixed
+- `PARSELY_DISABLE_KEYCHAIN=1` now also applies to the terminal UI.
+- `Ctrl+C` works when it arrives together with other keys.
 - A server without link parsing is no longer reported as missing the CLI connection.
 - Addresses that start with `HTTPS://` in capitals are accepted.
 - Recipe data wrapped in CDATA or comment markers is read.

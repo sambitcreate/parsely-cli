@@ -158,33 +158,33 @@ export PARSELY_DISABLE_BROWSER_SANDBOX=1   # disable Chromium OS sandbox (isolat
 
 ## Terminal UI
 
-- Uses dedicated full-screen Ink views for the idle, scraping, display, and error phases instead of a general shell layout
-- `src/cli-runtime.ts` switches into the terminal alternate screen before Ink mounts and restores the previous screen on exit
-- Restores the terminal's default background color on exit after using the app palette
-- Reserves one terminal row so Ink can update incrementally instead of clearing the whole screen on every spinner tick
-- Adapts the layout to the current terminal size for wide and narrow viewports
-- Collapses non-essential panels on shorter terminals so the URL field stays usable
-- Cancels in-flight browser and AI scraping when you press `Ctrl+C`
-- Shows a live scraping pipeline so browser parsing and AI fallback are visible as separate stages
-- Detects light/dark preference on startup and applies a matching app-wide theme
-- Lets you toggle the full app theme at runtime with `Ctrl+T`
-- Enables synchronized output in Ghostty, WezTerm, and Kitty-compatible terminals by default so frame updates paint atomically
-- Applies the terminal background palette from the app root when the current terminal is in the supported compatibility set
-- Avoids advanced palette/sync behavior in `tmux`, `screen`, VS Code's integrated terminal, JetBrains terminals, the Linux console, and `TERM=dumb` unless you explicitly override it
+![The start screen, with a field for a link or a search and a list of recent recipes](screenshot.png)
+
+- Paste a recipe link, or type to search your cookbook. The newest recipes are listed below the field once you are signed in
+- Press `Ctrl+L` to sign in without leaving the app, or paste a Parsely API key into the field. The key is masked and never searched for
+- Uses the colors of the Parsely web app. Terminals with 256 colors get flat backgrounds, and terminals with 16 colors or fewer keep their own
+- Fits the window: two columns for a recipe when there is room, one below 84 columns
+- Follows the system's light or dark setting at startup, and `Ctrl+T` switches it
+- Runs in the terminal's alternate screen, and restores your previous screen and background color on exit
+- Enables synchronized output in Ghostty, WezTerm, and Kitty-compatible terminals, so each update paints at once
+- Sets the terminal background color only in terminals known to support it, and not in `tmux`, `screen`, VS Code's integrated terminal, JetBrains terminals, the Linux console, or `TERM=dumb`, unless you override it
 
 ## Keyboard Shortcuts
 
-| Key | When active | Action |
-| --- | ----------- | ------ |
-| `Enter` | Idle, error | Submit the current URL |
-| `Ctrl+T` | Idle, scraping, display, error | Toggle theme |
-| `n` | Display | Start a new scrape from the idle screen |
-| `s` | Display | Save to your cookbook (needs `parsely login`) |
-| `c` | Display | Copy the recipe as Markdown |
-| `e` | Display | Export a Markdown file to the current directory |
-| `q` | Display | Quit |
-| `Esc` | Display | Quit |
-| `Ctrl+C` | Any phase | Abort any active scrape and exit |
+| Key | Where | Action |
+| --- | ----- | ------ |
+| `Enter` | Start, sign in, error | Open the chosen recipe, get the pasted one, sign in, or try again |
+| `Up` / `Down` | Start | Choose a recipe |
+| `Up` / `Down`, `j` / `k`, `PgUp` / `PgDn`, `Space` | Recipe | Scroll |
+| `Ctrl+L` | Start, when signed out | Sign in |
+| `Esc` | Everywhere | Clear the field, or go back |
+| `s` | Recipe | Save to your cookbook (needs an account) |
+| `c` | Recipe | Copy the recipe as Markdown |
+| `e` | Recipe | Export a Markdown file to the current directory |
+| `n` | Recipe | Get another recipe |
+| `q` | Recipe | Quit |
+| `Ctrl+T` | Everywhere | Switch between light and dark |
+| `Ctrl+C` | Everywhere | Cancel what is running and exit |
 
 ## Troubleshooting
 
@@ -212,7 +212,8 @@ parsely-cli/
 │   ├── cli-runtime.ts       # Terminal runtime: alt-screen, stdout wrapping, cleanup
 │   ├── app.tsx              # Root component — phase screens + state machine
 │   ├── theme.ts             # Color palette
-│   ├── components/          # UI components
+│   ├── components/          # One file per screen
+│   ├── ui/                  # Drawing: cell grid, shared parts, line editor
 │   ├── hooks/               # Terminal viewport and screen management
 │   ├── cli-commands.ts      # Non-interactive commands
 │   ├── cookbook-commands.ts # create, edit, move, remove, folders
@@ -239,22 +240,26 @@ npm test
 1. **Browser Scraping** — Headless Chrome loads the page through a built-in proxy that connects to public addresses only, and extracts Schema.org JSON-LD recipe data
 2. **Parsing Stage** — Parsely scans and normalizes recipe schema before deciding whether the page is usable
 3. **AI Fallback** — OpenAI extracts data only when browser parsing cannot recover a recipe
-4. **Phase Transitions** — `src/app.tsx` moves `idle -> scraping -> display`, or `idle/scraping -> error -> scraping` when the retry form submits another URL
-5. **Display** — The result is plated into a responsive terminal recipe deck with pipeline, prep, and method panels
+4. **Phase Transitions** — `src/app.tsx` moves `idle -> scraping -> display`, or `scraping -> error`, from where `Enter` tries again and `Esc` goes back. `idle -> sign-in -> idle` signs in
+5. **Display** — The recipe is shown in one or two panels that scroll
 
 ### UI Structure
 
-- `LandingScreen` — centered logo and input for the idle state
-- `LoadingScreen` — minimal centered status view during scraping
-- `Banner` — status-aware header with current host and app state
-- `Panel` — shared bordered container used across the error shell
-- `PhaseRail` — pipeline view for browser, parsing, and AI stages
-- `URLInput` — normalizes pasted newlines and exposes phase-appropriate shortcut hints under the field
-- `RecipeCard` — split recipe layout with summary, ingredients, timing, and method
-- `Footer` — persistent status line and key hints on non-landing screens
+Each screen is a function that draws on a grid of cells, and a component that handles its keys.
+
+- `StartScreen` — field for a link or a search, recent recipes, and the invitation to sign in
+- `SignInScreen` — field for a Parsely API key
+- `LoadingScreen` — what is being fetched, and the current step
+- `RecipeScreen` — ingredients and steps, with scrolling and notices
+- `ErrorScreen` — what went wrong and what to try
+- `Screen` — prints a finished grid through Ink
+- `ui/canvas.ts` — the grid: text, filled boxes, and their colors on each row
+- `ui/parts.ts` — logo, header, field, and shortcut line
+- `ui/line-editor.ts` — typing, pasting, and cursor movement
+- `services/account.ts` — signing in and connecting to the cookbook
 - `cli-runtime.ts` — owns alternate-screen entry/exit, synchronized stdout proxying, and terminal cleanup outside the React tree
 - `useTerminalViewport` — terminal sizing and resize tracking
-- `utils/terminal.ts` — terminal compatibility detection, synchronized-output, palette control, and render-height helpers
+- `utils/terminal.ts` — terminal compatibility detection, synchronized output, palette control, and a writer that redraws only the rows that changed
 
 ### Tests
 
@@ -262,7 +267,7 @@ npm test
 npm test
 ```
 
-The test suite covers runtime cleanup in `test/cli-runtime.test.ts`, PTY alt-screen behavior in `test/cli-pty.test.ts`, shortcut handling in `test/shortcuts.test.ts`, text wrapping in `test/text-layout.test.ts`, plus input normalization, schema extraction, theme-mode helpers, and terminal compatibility detection.
+The test suite covers runtime cleanup in `test/cli-runtime.test.ts`, PTY alt-screen behavior in `test/cli-pty.test.ts`, shortcut handling in `test/shortcuts.test.ts`, text wrapping in `test/text-layout.test.ts`, every screen at many sizes in `test/ui-layout.test.ts`, the running app against a pretend server in `test/start-screen.test.ts`, plus input normalization, schema extraction, theme-mode helpers, and terminal compatibility detection.
 
 ### Build & Publish
 
