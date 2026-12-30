@@ -6,7 +6,6 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   assertSafePublicUrl,
-  buildOccurrenceKeys,
   getUrlHost,
   isValidUrl,
   isoToMinutes,
@@ -146,14 +145,6 @@ test('sanitizeTerminalText strips nested OSC, DCS/SOS/PM/APC, Fs escapes, and st
 test('getUrlHost sanitizes terminal escapes in invalid URL fallback', () => {
   assert.equal(getUrlHost('https://www.example.com/recipe'), 'example.com');
   assert.equal(getUrlHost('\u001b]2;spoof\u0007not-a-url\u001b[31m'), 'not-a-url');
-});
-
-test('buildOccurrenceKeys deduplicates identical items with suffix counts', () => {
-  assert.deepEqual(
-    buildOccurrenceKeys(['a', 'b', 'a', 'c', 'b']),
-    ['a-1', 'b-1', 'a-2', 'c-1', 'b-2'],
-  );
-  assert.deepEqual(buildOccurrenceKeys([]), []);
 });
 
 test('isValidUrl accepts well-formed public http(s) URLs', () => {

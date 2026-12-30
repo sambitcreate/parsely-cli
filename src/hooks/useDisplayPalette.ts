@@ -6,11 +6,11 @@ import {
   shouldUseDisplayPalette,
 } from '../utils/terminal.js';
 
-export function useDisplayPalette(color: string) {
+export function useDisplayPalette(color: string | undefined) {
   const { stdout, write } = useStdout();
 
   useEffect(() => {
-    if (!stdout.isTTY || !shouldUseDisplayPalette()) {
+    if (!color || !stdout.isTTY || !shouldUseDisplayPalette()) {
       return;
     }
 

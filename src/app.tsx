@@ -1,27 +1,35 @@
-import React, { useState, useCallback, useEffect, useRef } from 'react';
-import { Box, useApp, useInput } from 'ink';
-import { Banner } from './components/Banner.js';
-import { URLInput } from './components/URLInput.js';
-import { RecipeCard, type RecipeActionNotice } from './components/RecipeCard.js';
-import { Footer, type AppPhase } from './components/Footer.js';
-import { ErrorDisplay } from './components/ErrorDisplay.js';
-import { Panel } from './components/Panel.js';
-import { PhaseRail } from './components/PhaseRail.js';
-import type { Recipe, ScrapeStatus } from './services/scraper.js';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useApp, useInput, type Key } from 'ink';
+import { ErrorScreen } from './components/ErrorScreen.js';
+import { LoadingScreen } from './components/LoadingScreen.js';
+import { RecipeScreen, type RecipeNotice } from './components/RecipeScreen.js';
+import { ThemeModeContext } from './components/Screen.js';
+import { SignInScreen } from './components/SignInScreen.js';
+import { readTyped, StartScreen } from './components/StartScreen.js';
+import { useDisplayPalette } from './hooks/useDisplayPalette.js';
+import { ScreenKeysContext, type KeyHandler } from './hooks/useScreenKeys.js';
+import { useTerminalViewport } from './hooks/useTerminalViewport.js';
+import { connect, signIn } from './services/account.js';
+import { loadCredentials, resolveApiBaseUrl } from './services/credentials.js';
+import type { CookbookRecipeSummary, ParselyClient } from './services/parsely-client.js';
+import {
+  copyToClipboard,
+  exportRecipeMarkdown,
+  formatRecipeMarkdown,
+  fromMcpRecipeDetail,
+} from './services/recipe-format.js';
 import {
   resolveAndParseRecipe,
   saveDisplayedRecipe,
   type ParsePipelineResult,
 } from './services/recipe-pipeline.js';
+import type { Recipe, ScrapeStatus } from './services/scraper.js';
 import {
-  copyToClipboard,
-  exportRecipeMarkdown,
-  formatRecipeMarkdown,
-} from './services/recipe-format.js';
-import { useTerminalViewport } from './hooks/useTerminalViewport.js';
-import { detectPreferredThemeMode, resolveInitialThemeMode, setActiveTheme, theme, toggleThemeMode, type ThemeMode } from './theme.js';
-import { useDisplayPalette } from './hooks/useDisplayPalette.js';
-import { sanitizeTerminalText } from './utils/helpers.js';
+  detectPreferredThemeMode, getColorDepth, resolveColor, resolveInitialThemeMode, toggleThemeMode, type ThemeMode,
+} from './theme.js';
+import type { AccountStatus } from './ui/parts.js';
+import { exitCodeForError, EXIT_CODES } from './utils/errors.js';
+import { getUrlHost, sanitizeTerminalText } from './utils/helpers.js';
 import {
   isCtrlShortcut,
   isDisplayCopyShortcut,
@@ -31,8 +39,20 @@ import {
   isThemeToggleShortcut,
 } from './utils/shortcuts.js';
 import { getRenderableHeight } from './utils/terminal.js';
-import { LandingScreen } from './components/LandingScreen.js';
-import { LoadingScreen } from './components/LoadingScreen.js';
+
+const RECENT_RECIPES = 20;
+
+const WEB_PAGE_TIPS = [
+  'Check that the link opens one recipe, not a list of them.',
+  'Install Chrome or Chromium to read more pages on this computer.',
+  'Sign in, or set OPENAI_API_KEY, for pages without recipe data.',
+];
+
+type AppPhase = 'idle' | 'sign-in' | 'scraping' | 'display' | 'error';
+
+function errorMessage(error: unknown, fallback: string): string {
+  return error instanceof Error ? sanitizeTerminalText(error.message) : fallback;
+}
 
 export interface AppProps {
   initialUrl?: string;
@@ -47,6 +67,20 @@ export interface AppProps {
   }) => Promise<{ recipeId?: string; isPrivate: boolean }>;
   onCopyRecipe?: (recipe: Recipe) => void;
   onExportRecipe?: (recipe: Recipe) => string;
+}
+
+/** Signing in again stays with the server of the last sign-in. */
+function getSignInUrl(apiUrl?: string): string {
+  return resolveApiBaseUrl(apiUrl, process.env, loadCredentials()?.apiUrl);
+}
+
+function getSignInHost(apiUrl?: string): string {
+  try {
+    return getUrlHost(getSignInUrl(apiUrl));
+  } catch {
+    // Signing in explains what is wrong with the address.
+    return 'parsely.us';
+  }
 }
 
 export function App({
@@ -65,42 +99,101 @@ export function App({
     initialRecipe ? 'display' : initialUrl ? 'scraping' : 'idle',
   );
   const [themeMode, setThemeMode] = useState<ThemeMode>(() => resolveInitialThemeMode());
+  const [account, setAccount] = useState<AccountStatus>('checking');
+  const [recent, setRecent] = useState<CookbookRecipeSummary[] | null>(null);
+  const [cookbookProblem, setCookbookProblem] = useState<string>();
+  const [startNotice, setStartNotice] = useState<string>();
+  const [cookbookVersion, setCookbookVersion] = useState(0);
+  const [pastedKey, setPastedKey] = useState<string>();
+  const [signInHost, setSignInHost] = useState('');
   const [recipe, setRecipe] = useState<Recipe | null>(initialRecipe ?? null);
   const [scrapeStatus, setScrapeStatus] = useState<ScrapeStatus | null>(null);
   const [error, setError] = useState('');
   const [currentUrl, setCurrentUrl] = useState(initialUrl ?? initialRecipe?.originalUrl ?? '');
-  const [actionNotice, setActionNotice] = useState<RecipeActionNotice | null>(null);
+  const [actionNotice, setActionNotice] = useState<RecipeNotice | null>(null);
+  const [opening, setOpening] = useState<CookbookRecipeSummary | null>(null);
+  const client = useRef<ParselyClient | null>(null);
+  const cookbookLoad = useRef<AbortController | null>(null);
+  const cookbookStale = useRef(true);
+  const searched = useRef(new Map<string, CookbookRecipeSummary[]>());
   const activeScrapeController = useRef<AbortController | null>(null);
   const lastParseResult = useRef<ParsePipelineResult | null>(null);
   const initialScrapeStarted = useRef(false);
   const hasManualThemeOverride = useRef(false);
   const savingInFlight = useRef(false);
+  const shownRecipe = useRef(recipe);
+  shownRecipe.current = recipe;
 
-  const wide = width >= 112;
-  const shortViewport = renderHeight < 30;
+  useDisplayPalette(resolveColor('canvas', 0.5, themeMode, getColorDepth()));
 
-  useDisplayPalette(theme.colors.recipePaper);
+  const loadCookbook = useCallback(async () => {
+    cookbookLoad.current?.abort();
+    const controller = new AbortController();
+    cookbookLoad.current = controller;
+    cookbookStale.current = false;
+    searched.current.clear();
+    setCookbookProblem(undefined);
+    try {
+      client.current = connect({ apiUrl });
+      if (!client.current) {
+        setAccount('signed-out');
+        return;
+      }
+      setAccount('signed-in');
+      const { recipes } = await client.current.listRecipes({ limit: RECENT_RECIPES }, controller.signal);
+      if (!controller.signal.aborted) setRecent(recipes);
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      cookbookStale.current = true;
+      // A rejected key is as good as none, so offer to sign in again.
+      if (exitCodeForError(err) === EXIT_CODES.auth) setAccount('signed-out');
+      setCookbookProblem(errorMessage(err, 'Could not load your cookbook.'));
+    }
+  }, [apiUrl]);
 
-  const applyThemeMode = useCallback((mode: ThemeMode) => {
-    setActiveTheme(mode);
-    setThemeMode(mode);
+  // The server allows a limited number of requests an hour, so ask again only when the list changed.
+  useEffect(() => {
+    if (phase === 'idle' && cookbookStale.current) void loadCookbook();
+  }, [phase, cookbookVersion, loadCookbook]);
+
+  /** A rejected key shows when the list is loaded again, and the start screen then offers to sign in. */
+  const noteAuthError = useCallback((err: unknown) => {
+    if (exitCodeForError(err) === EXIT_CODES.auth) cookbookStale.current = true;
   }, []);
+
+  useEffect(() => () => cookbookLoad.current?.abort(), []);
+
+  const searchCookbook = useCallback(async (query: string, signal: AbortSignal) => {
+    try {
+      const result = await client.current?.searchRecipes(query, RECENT_RECIPES, signal);
+      return result?.recipes ?? [];
+    } catch (err) {
+      if (!signal.aborted && exitCodeForError(err) === EXIT_CODES.auth) void loadCookbook();
+      throw err;
+    }
+  }, [loadCookbook]);
 
   const handleToggleTheme = useCallback(() => {
     hasManualThemeOverride.current = true;
-    applyThemeMode(toggleThemeMode(themeMode));
-  }, [applyThemeMode, themeMode]);
+    setThemeMode(toggleThemeMode);
+  }, []);
 
   const cancelActiveScrape = useCallback(() => {
     activeScrapeController.current?.abort();
     activeScrapeController.current = null;
   }, []);
 
-  const handleScrape = useCallback(async (input: string) => {
+  const startRequest = useCallback(() => {
     cancelActiveScrape();
     const controller = new AbortController();
     activeScrapeController.current = controller;
+    setStartNotice(undefined);
+    return controller;
+  }, [cancelActiveScrape]);
 
+  const handleScrape = useCallback(async (input: string) => {
+    const controller = startRequest();
+    setOpening(null);
     setCurrentUrl(input);
     setPhase('scraping');
     setError('');
@@ -133,27 +226,72 @@ export function App({
         return;
       }
 
-      setError(err instanceof Error ? sanitizeTerminalText(err.message) : 'Failed to parse recipe');
+      noteAuthError(err);
+      setError(errorMessage(err, 'Failed to parse recipe'));
       setPhase('error');
     } finally {
       if (activeScrapeController.current === controller) {
         activeScrapeController.current = null;
       }
     }
-  }, [apiUrl, cancelActiveScrape, folder]);
+  }, [apiUrl, folder, noteAuthError, startRequest]);
 
-  const handleNewRecipe = useCallback(() => {
-    setPhase('idle');
-    setRecipe(null);
+  const handleOpen = useCallback(async (summary: CookbookRecipeSummary) => {
+    if (!client.current) return;
+    const controller = startRequest();
+    setOpening(summary);
+    setCurrentUrl('');
+    setPhase('scraping');
     setError('');
     setActionNotice(null);
     setScrapeStatus(null);
-    setCurrentUrl('');
     lastParseResult.current = null;
-  }, []);
+
+    try {
+      const { recipe: detail } = await client.current.getRecipe(summary.recipeId, controller.signal);
+      if (controller.signal.aborted) return;
+      const opened = fromMcpRecipeDetail(detail);
+      setRecipe(opened);
+      setCurrentUrl(opened.originalUrl ?? '');
+      if (opened.truncated) {
+        setActionNotice({ tone: 'info', message: 'This recipe is very long and Parsely shortened it.' });
+      }
+      setPhase('display');
+    } catch (err) {
+      if (controller.signal.aborted) return;
+      noteAuthError(err);
+      setError(errorMessage(err, 'Could not open this recipe.'));
+      setPhase('error');
+    }
+  }, [noteAuthError, startRequest]);
+
+  const handleSignIn = useCallback(async (apiKey: string) => {
+    if (process.env['PARSELY_API_KEY']?.trim()) {
+      throw new Error('PARSELY_API_KEY is set in your shell and is used instead of a saved key. Unset it first.');
+    }
+    const { signal } = startRequest();
+    await signIn(apiKey, { baseUrl: getSignInUrl(apiUrl), signal });
+    setRecent(null);
+    await loadCookbook();
+    if (signal.aborted) return;
+    setPastedKey(undefined);
+    setPhase((current) => (current === 'sign-in' ? 'idle' : current));
+  }, [apiUrl, loadCookbook, startRequest]);
+
+  /** Back to the start screen. After a failure it still holds what was typed. */
+  const handleBack = useCallback(() => {
+    cancelActiveScrape();
+    if (phase === 'display') setCurrentUrl('');
+    setPastedKey(undefined);
+    setPhase('idle');
+    setRecipe(null);
+    setActionNotice(null);
+  }, [cancelActiveScrape, phase]);
 
   const handleSave = useCallback(async () => {
-    if (!recipe || savingInFlight.current) {
+    if (!recipe) return;
+    if (savingInFlight.current) {
+      setActionNotice({ tone: 'info', message: 'Still saving\u2026' });
       return;
     }
 
@@ -181,9 +319,11 @@ export function App({
         ? await onSaveRecipe(context)
         : await saveDisplayedRecipe(context, { apiUrl, folder });
 
-      setRecipe((prev) => prev
-        ? { ...prev, saved: true, recipeId: saved.recipeId ?? prev.recipeId, isPrivate: saved.isPrivate }
-        : prev);
+      cookbookStale.current = true;
+      setCookbookVersion((version) => version + 1);
+      // Another recipe can be on screen by now.
+      if (shownRecipe.current !== recipe) return;
+      setRecipe({ ...recipe, saved: true, recipeId: saved.recipeId ?? recipe.recipeId, isPrivate: saved.isPrivate });
       setActionNotice({
         tone: 'success',
         message: saved.isPrivate
@@ -191,14 +331,14 @@ export function App({
           : 'Saved to your Parsely cookbook.',
       });
     } catch (err) {
-      setActionNotice({
-        tone: 'error',
-        message: err instanceof Error ? sanitizeTerminalText(err.message) : 'Failed to save recipe.',
-      });
+      noteAuthError(err);
+      const message = errorMessage(err, 'Failed to save recipe.');
+      if (shownRecipe.current === recipe) setActionNotice({ tone: 'error', message });
+      else setStartNotice(`${recipe.name?.trim() || 'The recipe'} was not saved. ${message}`);
     } finally {
       savingInFlight.current = false;
     }
-  }, [apiUrl, currentUrl, folder, onSaveRecipe, recipe]);
+  }, [apiUrl, currentUrl, folder, noteAuthError, onSaveRecipe, recipe]);
 
   const handleCopy = useCallback(() => {
     if (!recipe) return;
@@ -212,7 +352,7 @@ export function App({
     } catch (err) {
       setActionNotice({
         tone: 'error',
-        message: err instanceof Error ? sanitizeTerminalText(err.message) : 'Failed to copy Markdown.',
+        message: errorMessage(err, 'Failed to copy Markdown.'),
       });
     }
   }, [onCopyRecipe, recipe]);
@@ -227,7 +367,7 @@ export function App({
     } catch (err) {
       setActionNotice({
         tone: 'error',
-        message: err instanceof Error ? sanitizeTerminalText(err.message) : 'Failed to export Markdown.',
+        message: errorMessage(err, 'Failed to export Markdown.'),
       });
     }
   }, [onExportRecipe, recipe]);
@@ -255,123 +395,109 @@ export function App({
         return;
       }
 
-      applyThemeMode(mode);
+      setThemeMode(mode);
     });
 
     return () => {
       cancelled = true;
     };
-  }, [applyThemeMode, themeMode]);
+  }, [themeMode]);
 
-  useInput((input, key) => {
-    if (isCtrlShortcut(input, key, 'c')) {
+  const screenKeys = useRef<KeyHandler | null>(null);
+  const handleKey = (input: string, key: Key) => {
+    // Keys pressed fast enough arrive as one piece, and Ctrl+C must work in any of them.
+    if (isCtrlShortcut(input, key, 'c') || input.includes('\u0003')) {
       cancelActiveScrape();
       exit();
       return;
     }
 
-    if ((phase === 'display' || phase === 'scraping') && isThemeToggleShortcut(input, key)) {
+    if (isThemeToggleShortcut(input, key)) {
       handleToggleTheme();
       return;
     }
 
-    if (phase === 'display' && isDisplaySaveShortcut(input, key)) {
-      void handleSave();
-      return;
+    screenKeys.current?.(input, key);
+    if (phase !== 'display') return;
+    if (isDisplaySaveShortcut(input, key)) void handleSave();
+    else if (isDisplayCopyShortcut(input, key)) handleCopy();
+    else if (isDisplayExportShortcut(input, key)) handleExport();
+    else if (isDisplayQuitShortcut(input, key)) exit();
+    else if (key.escape || input === 'n') handleBack();
+  };
+  const latestKeyHandler = useRef(handleKey);
+  useLayoutEffect(() => {
+    latestKeyHandler.current = handleKey;
+  });
+  useInput(useCallback((input: string, key: Key) => latestKeyHandler.current(input, key), []));
+
+  const size = { width, height: renderHeight };
+  const typed = readTyped(currentUrl);
+
+  const getTitle = () => {
+    if (opening) return `Opening ${opening.title}`;
+    // An API key given by mistake must not be shown.
+    if (typed.kind === 'key') return 'Getting the recipe';
+    return `Getting the recipe from ${typed.kind === 'recipe' ? typed.from : currentUrl}`;
+  };
+
+  const renderPhase = () => {
+    switch (phase) {
+      case 'sign-in':
+        return (
+          <SignInScreen {...size} initialKey={pastedKey} host={signInHost} onSignIn={handleSignIn} onBack={handleBack} />
+        );
+      case 'scraping':
+        return (
+          <LoadingScreen
+            {...size}
+            account={account}
+            title={getTitle()}
+            status={scrapeStatus}
+            onBack={handleBack}
+          />
+        );
+      case 'display':
+        return recipe && <RecipeScreen {...size} recipe={recipe} sourceUrl={currentUrl} notice={actionNotice} />;
+      case 'error':
+        return (
+          <ErrorScreen
+            {...size}
+            account={account}
+            message={error}
+            tips={!opening && /^(?:https?:|[^/~.\\][^\\]*$)/i.test(currentUrl) ? WEB_PAGE_TIPS : []}
+            onRetry={() => void (opening ? handleOpen(opening) : handleScrape(currentUrl))}
+            onBack={handleBack}
+          />
+        );
+      default:
+        return (
+          <StartScreen
+            {...size}
+            account={account}
+            recent={recent}
+            problem={cookbookProblem}
+            notice={startNotice}
+            initialText={currentUrl}
+            searched={searched.current}
+            search={searchCookbook}
+            onGetRecipe={(input) => void handleScrape(input)}
+            onOpenRecipe={(summary) => void handleOpen(summary)}
+            onRetry={() => void loadCookbook()}
+            onSignIn={({ apiKey, text = '' }) => {
+              setPastedKey(apiKey);
+              setCurrentUrl(text);
+              setSignInHost(getSignInHost(apiUrl));
+              setPhase('sign-in');
+            }}
+          />
+        );
     }
-
-    if (phase === 'display' && isDisplayCopyShortcut(input, key)) {
-      handleCopy();
-      return;
-    }
-
-    if (phase === 'display' && isDisplayExportShortcut(input, key)) {
-      handleExport();
-      return;
-    }
-
-    if (phase === 'display' && input === 'n') {
-      handleNewRecipe();
-      return;
-    }
-
-    if (phase === 'display' && isDisplayQuitShortcut(input, key)) {
-      exit();
-    }
-  }, { isActive: phase === 'display' || phase === 'scraping' || phase === 'idle' || phase === 'error' });
-
-  const renderIdle = () => (
-    <LandingScreen width={width} height={renderHeight} onSubmit={handleScrape} onToggleTheme={handleToggleTheme} />
-  );
-
-  const renderScraping = () => (
-    <LoadingScreen status={scrapeStatus} />
-  );
-
-  const renderDisplay = () => (
-    <Box flexDirection="column" flexGrow={1}>
-      {recipe && (
-        <RecipeCard
-          recipe={recipe}
-          width={width}
-          height={renderHeight}
-          sourceUrl={currentUrl}
-          actionNotice={actionNotice}
-        />
-      )}
-    </Box>
-  );
-
-  const renderError = () => (
-    <Box flexDirection={wide && !shortViewport ? 'row' : 'column'} gap={1} flexGrow={1}>
-      <Box flexDirection="column" width={wide && !shortViewport ? '58%' : undefined}>
-        <ErrorDisplay message={error} />
-        <Panel title="Try another URL" eyebrow="Retry" accentColor={theme.colors.primary}>
-          <URLInput onSubmit={handleScrape} onToggleTheme={handleToggleTheme} />
-        </Panel>
-      </Box>
-
-      <Box flexDirection="column" flexGrow={1}>
-        <Panel title="Pipeline" eyebrow="What happened" accentColor={theme.colors.secondary}>
-          <PhaseRail phase={phase} status={scrapeStatus} recipe={recipe} />
-        </Panel>
-      </Box>
-    </Box>
-  );
-
-  if (phase === 'display') {
-    return (
-      <Box flexDirection="column" width="100%" height={renderHeight}>
-        {renderDisplay()}
-      </Box>
-    );
-  }
-
-  if (phase === 'idle') {
-    return (
-      <Box flexDirection="column" width="100%" height={renderHeight}>
-        {renderIdle()}
-      </Box>
-    );
-  }
-
-  if (phase === 'scraping') {
-    return (
-      <Box flexDirection="column" width="100%" height={renderHeight}>
-        {renderScraping()}
-      </Box>
-    );
-  }
+  };
 
   return (
-    <Box flexDirection="column" width="100%" height={renderHeight}>
-      <Banner phase={phase} currentUrl={currentUrl} width={width} height={renderHeight} />
-
-      <Box flexDirection="column" flexGrow={1}>
-        {phase === 'error' && renderError()}
-      </Box>
-
-      <Footer phase={phase} width={width} />
-    </Box>
+    <ThemeModeContext.Provider value={themeMode}>
+      <ScreenKeysContext.Provider value={screenKeys}>{renderPhase()}</ScreenKeysContext.Provider>
+    </ThemeModeContext.Provider>
   );
 }

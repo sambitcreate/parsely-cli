@@ -147,3 +147,50 @@ export function createSynchronizedWriteProxy<T extends NodeJS.WriteStream>(stdou
     },
   });
 }
+
+// What Ink writes before a frame: it erases the last one, or the whole terminal when it does not fit.
+const FRAME_START = /^(?:(?:\u001B\[2K(?:\u001B\[1A)?)+\u001B\[G|\u001B\[2J\u001B\[3J\u001B\[H)/;
+
+/**
+ * Ink erases the whole screen before it draws a frame, which flickers now that every cell has a
+ * background. This draws over the last frame instead.
+ * It never writes past the last row, so Ink does not need a spare one and is told there is one more.
+ */
+export function createFrameWriter<T extends NodeJS.WriteStream>(stdout: T): T {
+  let shown: string[] = [];
+  let size = '';
+
+  const draw = (frame: string): string => {
+    const currentSize = `${stdout.columns}x${stdout.rows}`;
+    let output = '';
+    if (currentSize !== size) {
+      size = currentSize;
+      shown = [];
+      output = '\u001B[2J';
+    }
+    const rows = frame.replace(/\n$/, '').split('\n').slice(0, stdout.rows);
+    for (let row = 0; row < Math.max(rows.length, shown.length); row += 1) {
+      const line = rows[row] ?? '';
+      // Rows that did not change are written again, in case a warning on stderr or a resize moved them.
+      // Only the others are cleared first, which would otherwise flicker.
+      output += `\u001B[${row + 1};1H${line === shown[row] ? '' : '\u001B[K'}${line}`;
+    }
+    shown = rows;
+    return output;
+  };
+
+  return new Proxy(stdout, {
+    get(target, prop) {
+      if (prop === 'rows') return target.rows + 1;
+      const value = Reflect.get(target, prop, target);
+      if (prop !== 'write') return typeof value === 'function' ? value.bind(target) : value;
+
+      return (chunk: Uint8Array | string, ...rest: []) => {
+        if (typeof chunk !== 'string') return target.write(chunk, ...rest);
+        const frame = chunk.replace(FRAME_START, '');
+        const isFrame = frame.endsWith('\n') || (frame !== chunk && frame !== '');
+        return target.write(isFrame ? draw(frame) : frame, ...rest);
+      };
+    },
+  });
+}

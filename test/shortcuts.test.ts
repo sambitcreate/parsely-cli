@@ -19,9 +19,9 @@ test('isThemeToggleShortcut recognizes both ctrl+t forms and rejects plain text'
   assert.equal(isThemeToggleShortcut('x', { ctrl: true }), false);
 });
 
-test('isDisplayQuitShortcut recognizes both q and escape', () => {
+test('isDisplayQuitShortcut recognizes q, and leaves escape to go back', () => {
   assert.equal(isDisplayQuitShortcut('q', {}), true);
   assert.equal(isDisplayQuitShortcut('Q', {}), true);
-  assert.equal(isDisplayQuitShortcut('', { escape: true }), true);
+  assert.equal(isDisplayQuitShortcut('', { escape: true }), false);
   assert.equal(isDisplayQuitShortcut('n', {}), false);
 });

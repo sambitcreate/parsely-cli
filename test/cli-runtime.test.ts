@@ -71,7 +71,6 @@ test('runCli enters the alt screen for tty sessions and passes the initial url i
   assert.deepEqual(stdout.writes, [ENTER_ALT_SCREEN, EXIT_ALT_SCREEN]);
   assert.equal(renderTree?.props.initialUrl, 'https://example.com/recipe');
   assert.equal(renderOptions?.exitOnCtrlC, false);
-  assert.equal(renderOptions?.stdout, stdout);
 });
 
 test('runCli skips alt screen writes for non-tty sessions', async () => {
@@ -110,7 +109,8 @@ test('runCli passes a synchronized stdout proxy to Ink when sync output is enabl
     }),
   });
 
-  assert.equal(renderStdout, wrappedStdout);
+  renderStdout?.write('frame\n');
+  assert.match(wrappedStdout.writes.join(''), /frame/);
   assert.deepEqual(stdout.writes, [ENTER_ALT_SCREEN, EXIT_ALT_SCREEN]);
 });
 
