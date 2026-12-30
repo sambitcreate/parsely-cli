@@ -1,5 +1,5 @@
 import React, { useContext, useEffect, useState } from 'react';
-import { useInput } from 'ink';
+import { useScreenKeys } from '../hooks/useScreenKeys.js';
 import {
   ingredientRows, instructionRows, recipeVideoUrl, yieldRows, type RecipeRow,
 } from '../services/recipe-format.js';
@@ -237,7 +237,7 @@ export function RecipeScreen({ width, height, ...view }: Omit<RecipeView, 'offse
     setOffset((current) => Math.min(current, maxOffset));
   }, [maxOffset]);
 
-  useInput((input, key) => {
+  useScreenKeys((input, key) => {
     const page = Math.max(1, room - 1);
     let step = 0;
     if (key.upArrow || input === 'k') step = -1;

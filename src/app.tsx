@@ -1,5 +1,5 @@
-import React, { useState, useCallback, useEffect, useRef } from 'react';
-import { useApp, useInput } from 'ink';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useApp, useInput, type Key } from 'ink';
 import { ErrorScreen } from './components/ErrorScreen.js';
 import { LoadingScreen } from './components/LoadingScreen.js';
 import { RecipeScreen, type RecipeNotice } from './components/RecipeScreen.js';
@@ -7,6 +7,7 @@ import { ThemeModeContext } from './components/Screen.js';
 import { SignInScreen } from './components/SignInScreen.js';
 import { readTyped, StartScreen } from './components/StartScreen.js';
 import { useDisplayPalette } from './hooks/useDisplayPalette.js';
+import { ScreenKeysContext, type KeyHandler } from './hooks/useScreenKeys.js';
 import { useTerminalViewport } from './hooks/useTerminalViewport.js';
 import { connect, signIn } from './services/account.js';
 import { loadCredentials, resolveApiBaseUrl } from './services/credentials.js';
@@ -402,7 +403,8 @@ export function App({
     };
   }, [themeMode]);
 
-  useInput((input, key) => {
+  const screenKeys = useRef<KeyHandler | null>(null);
+  const handleKey = (input: string, key: Key) => {
     // Keys pressed fast enough arrive as one piece, and Ctrl+C must work in any of them.
     if (isCtrlShortcut(input, key, 'c') || input.includes('\u0003')) {
       cancelActiveScrape();
@@ -415,13 +417,19 @@ export function App({
       return;
     }
 
+    screenKeys.current?.(input, key);
     if (phase !== 'display') return;
     if (isDisplaySaveShortcut(input, key)) void handleSave();
     else if (isDisplayCopyShortcut(input, key)) handleCopy();
     else if (isDisplayExportShortcut(input, key)) handleExport();
     else if (isDisplayQuitShortcut(input, key)) exit();
     else if (key.escape || input === 'n') handleBack();
+  };
+  const latestKeyHandler = useRef(handleKey);
+  useLayoutEffect(() => {
+    latestKeyHandler.current = handleKey;
   });
+  useInput(useCallback((input: string, key: Key) => latestKeyHandler.current(input, key), []));
 
   const size = { width, height: renderHeight };
   const typed = readTyped(currentUrl);
@@ -487,5 +495,9 @@ export function App({
     }
   };
 
-  return <ThemeModeContext.Provider value={themeMode}>{renderPhase()}</ThemeModeContext.Provider>;
+  return (
+    <ThemeModeContext.Provider value={themeMode}>
+      <ScreenKeysContext.Provider value={screenKeys}>{renderPhase()}</ScreenKeysContext.Provider>
+    </ThemeModeContext.Provider>
+  );
 }

@@ -1,6 +1,6 @@
 import React, { useContext, useEffect, useState } from 'react';
-import { useInput } from 'ink';
 import { useLineEditor } from '../hooks/useLineEditor.js';
+import { useScreenKeys } from '../hooks/useScreenKeys.js';
 import { PARSELY_API_KEY_PREFIX } from '../services/credentials.js';
 import type { CookbookRecipeSummary } from '../services/parsely-client.js';
 import type { ThemeMode } from '../theme.js';
@@ -234,7 +234,7 @@ export function StartScreen({
   const recipes = answer && !answer.problem ? answer.recipes : local;
   const selected = Math.max(0, recipes.findIndex((recipe) => recipe.recipeId === selectedId));
 
-  useInput((input, key) => {
+  useScreenKeys((input, key) => {
     if (isCtrlShortcut(input, key, 'l')) {
       if (account === 'signed-out') onSignIn({ text: editor.current() });
       return;

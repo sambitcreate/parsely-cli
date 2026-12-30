@@ -1,6 +1,6 @@
 import React, { useCallback, useContext, useEffect, useRef, useState } from 'react';
-import { useInput } from 'ink';
 import { useLineEditor } from '../hooks/useLineEditor.js';
+import { useScreenKeys } from '../hooks/useScreenKeys.js';
 import type { ThemeMode } from '../theme.js';
 import { Canvas } from '../ui/canvas.js';
 import type { Line } from '../ui/line-editor.js';
@@ -83,7 +83,7 @@ export function SignInScreen({ width, height, initialKey, host, onSignIn, onBack
     submit();
   }, [initialKey, submit]);
 
-  useInput((input, key) => {
+  useScreenKeys((input, key) => {
     if (key.escape) onBack();
     else if (key.return) submit();
     else if (!busy.current) editor.edit(input, key);

@@ -80,6 +80,7 @@ The browser path now uses a more browser-like Puppeteer configuration (`userAgen
 | `src/utils/helpers.ts` | ISO duration parser, URL validation, env config, URL host formatting |
 | `src/utils/terminal.ts` | Terminal capability detection, render-height policy, synchronized-output, palette helpers |
 | `src/hooks/useTerminalViewport.ts` | Terminal resize tracking |
+| `src/hooks/useScreenKeys.ts` | Keys of the screen that is shown, from the moment it is drawn |
 | `src/hooks/useDisplayPalette.ts` | Root-level hook that applies and resets the active terminal background color |
 | `src/services/account.ts` | Sign-in and the connection to the cookbook |
 | `src/ui/canvas.ts` | Grid of cells that every screen draws on |
@@ -149,7 +150,7 @@ npm test               # Run helper and scraper unit tests
 
 1. Create `src/components/MyScreen.tsx` with a `drawMine(width, height, mode, view)` function that returns a `Canvas`
 2. Name colors by their role from `src/theme.ts`, and reuse `src/ui/parts.ts`
-3. Add a component that handles keys with `useInput()` and renders `<Screen canvas={…} />`
+3. Add a component that handles keys with `useScreenKeys()` and renders `<Screen canvas={…} />`
 4. Add a phase in `src/app.tsx`, and the screen to the size test in `test/ui-layout.test.ts`
 
 ### Adding a new scraping strategy

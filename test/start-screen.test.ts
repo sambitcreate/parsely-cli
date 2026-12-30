@@ -33,10 +33,12 @@ async function startApp(t: TestContext, { signedIn = true, envKey, before: befor
   const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 96, rows: 27 });
   let screen = '';
   let history = '';
+  let onFrame: (() => void) | undefined;
   stdout.on('data', (chunk) => {
     // With `debug`, every write is one whole frame.
     screen = String(chunk).replace(/\u001B\[[\d;]*m/g, '');
     history += screen;
+    onFrame?.();
   });
   const app = render(createElement(App, props), {
     stdin: stdin as unknown as NodeJS.ReadStream, stdout: stdout as unknown as NodeJS.WriteStream, exitOnCtrlC: false, debug: true, patchConsole: false,
@@ -57,6 +59,16 @@ async function startApp(t: TestContext, { signedIn = true, envKey, before: befor
     history: () => history,
     screen: () => screen,
     exited: app.waitUntilExit(),
+    /** Presses a key in the same moment that a screen is drawn. */
+    pressOnSight: (text: RegExp, key: string) => new Promise<void>((resolve) => {
+      onFrame = () => {
+        if (!text.test(screen)) return;
+        onFrame = undefined;
+        stdin.write(key);
+        resolve();
+      };
+      onFrame();
+    }),
     press: async (...keys: string[]) => {
       for (const key of keys) {
         stdin.write(key);
@@ -104,6 +116,15 @@ test('signing in on the start screen stores a working key and shows the cookbook
   await see(/Signed in[^]*Recent[^]*Miso salmon/);
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'parsely', 'credentials.json'), 'utf8')).apiKey, API_KEY);
   assert.doesNotMatch(history(), /parsely_mcp_v1/);
+});
+
+test('keys count from the moment a screen is drawn', async (t) => {
+  const { pressOnSight, see } = await startApp(t, { signedIn: false });
+  await pressOnSight(/Not signed in/, CTRL_L);
+  await pressOnSight(/Sign in to your cookbook/, API_KEY);
+  await pressOnSight(/•{8}/, ENTER);
+  await pressOnSight(/Miso salmon/, ENTER);
+  await see(/Broil the salmon/);
 });
 
 test('a key pasted into the start screen signs in, and is neither shown nor searched for', async (t) => {

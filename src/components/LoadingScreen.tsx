@@ -1,5 +1,5 @@
 import React, { useContext, useEffect, useState } from 'react';
-import { useInput } from 'ink';
+import { useScreenKeys } from '../hooks/useScreenKeys.js';
 import type { ScrapeStatus } from '../services/scraper.js';
 import type { ThemeMode } from '../theme.js';
 import { Canvas } from '../ui/canvas.js';
@@ -38,7 +38,7 @@ export function LoadingScreen({ width, height, account, title, status, onBack }:
     return () => clearInterval(timer);
   }, []);
 
-  useInput((_input, key) => {
+  useScreenKeys((_input, key) => {
     if (key.escape) onBack();
   });
 

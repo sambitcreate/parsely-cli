@@ -1,5 +1,5 @@
 import React, { useContext } from 'react';
-import { useInput } from 'ink';
+import { useScreenKeys } from '../hooks/useScreenKeys.js';
 import type { ThemeMode } from '../theme.js';
 import { Canvas } from '../ui/canvas.js';
 import { drawHeader, drawKeys, themeHint, type AccountStatus } from '../ui/parts.js';
@@ -37,7 +37,7 @@ export function ErrorScreen({ width, height, account, message, tips, onRetry, on
   onRetry: () => void; onBack: () => void;
 }) {
   const mode = useContext(ThemeModeContext);
-  useInput((_input, key) => {
+  useScreenKeys((_input, key) => {
     if (key.return) onRetry();
     else if (key.escape) onBack();
   });
