@@ -2,15 +2,14 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Readable, Writable } from 'node:stream';
 import {
-  DEFAULT_PARSELY_API_URL,
   clearCredentials,
   loadCredentials,
   maskApiKey,
   resolveApiBaseUrl,
   resolveCredentialBaseUrl,
-  saveCredentials,
   type CredentialStoreOptions,
 } from './services/credentials.js';
+import { signIn } from './services/account.js';
 import { ParselyClient } from './services/parsely-client.js';
 import {
   formatRecipeJson,
@@ -164,19 +163,11 @@ export async function runCliCommand(
       throw new Error('No API key provided.');
     }
 
-    const client = new ParselyClient({
-      apiKey: rawKey,
+    const { connection, saved } = await signIn(rawKey, {
       baseUrl,
+      credentialOptions: credOpts,
       fetchImpl: options.fetchImpl,
     });
-
-    await client.initialize();
-    const connection = await client.checkConnectionStatus();
-    const saved = saveCredentials(
-      rawKey,
-      baseUrl === DEFAULT_PARSELY_API_URL ? undefined : baseUrl,
-      credOpts,
-    );
 
     writeLine(
       stdout,

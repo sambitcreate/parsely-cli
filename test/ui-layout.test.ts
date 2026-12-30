@@ -1,17 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { PassThrough } from 'node:stream';
-import { Box, render } from 'ink';
-import { createElement } from 'react';
-import { getLandingLayout } from '../src/components/LandingScreen.js';
-import {
-  buildCompactFooter,
-  RecipeCard,
-  shouldUseCompactRecipeLayout,
-  splitTitle,
-} from '../src/components/RecipeCard.js';
-import { getLoadingCopy, getLoadingDetail } from '../src/components/LoadingScreen.js';
+import { drawError } from '../src/components/ErrorScreen.js';
+import { drawLoading } from '../src/components/LoadingScreen.js';
+import { drawRecipe, getScrollRange, leadingAmount, type RecipeView } from '../src/components/RecipeScreen.js';
+import { drawSignIn } from '../src/components/SignInScreen.js';
+import { drawStart, readTyped, type StartView } from '../src/components/StartScreen.js';
+import type { CookbookRecipeSummary } from '../src/services/parsely-client.js';
 import type { Recipe } from '../src/services/scraper.js';
+import { Canvas } from '../src/ui/canvas.js';
+import { getWidth } from '../src/utils/text-layout.js';
 
 const baseRecipe: Recipe = {
   name: 'Weeknight Pasta',
@@ -20,204 +17,184 @@ const baseRecipe: Recipe = {
   cookTime: 20,
   totalTime: 30,
   servings: 4,
-  recipeIngredient: ['pasta', 'tomatoes'],
+  recipeIngredient: ['1 lb pasta', 'tomatoes'],
   recipeInstructions: ['Boil pasta.', 'Make sauce.'],
   source: 'browser',
 };
 
-function renderCard(recipe: Recipe, width = 132, height = 60): string {
-  const stdout = Object.assign(new PassThrough(), { columns: width, rows: height });
-  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode() {}, ref() {}, unref() {} });
-  const card = createElement(RecipeCard, { recipe, width, height, sourceUrl: 'https://www.example.com/cake' });
-  const app = render(createElement(Box, { width, height, flexDirection: 'column' }, card), {
-    stdout: stdout as unknown as NodeJS.WriteStream,
-    stdin: stdin as unknown as NodeJS.ReadStream,
-    debug: true,
-    patchConsole: false,
-  });
-  // Read before closing: in CI, Ink prints the frame again when it closes.
-  const view = String(stdout.read());
-  app.unmount();
-  return view;
+function summary(title: string, fields: Partial<CookbookRecipeSummary> = {}): CookbookRecipeSummary {
+  return {
+    recipeId: title, title, description: null, imageUrl: null, folderId: null, isFavorite: false, isPinned: false,
+    selectedServings: null, totalTimeMinutes: null, tags: [], createdAt: 1, updatedAt: 1, ...fields,
+  };
 }
 
+function start(typed: string, view: Partial<StartView> = {}, width = 96, height = 26): string {
+  return drawStart(width, height, 'light', {
+    account: 'signed-in', line: { before: typed, after: '' }, typed: readTyped(typed), recipes: [], selected: 0, loading: false, ...view,
+  }).toString();
+}
+
+/** Every screenful of a recipe, from top to bottom. */
+function pages(view: RecipeView, width: number, height: number): string[] {
+  const { room, maxOffset } = getScrollRange(width, height, view);
+  const offsets = Array.from({ length: Math.ceil(maxOffset / room) + 1 }, (_, page) => Math.min(page * room, maxOffset));
+  return offsets.map((offset) => drawRecipe(width, height, 'light', { ...view, offset }).toString());
+}
+
+const awkward: Recipe = {
+  ...baseRecipe,
+  name: 'Grandma\u2019s \u2665 日本のカレーライス with Kellogg\u2019s\u00ae and 👨‍👩‍👧 love',
+  description: 'Crème brûlée, 🍝 and 1\u00bd things. '.repeat(6),
+  tags: ['Dinner', '日本'],
+  recipeIngredient: ['1 ½ cups 小麦粉', '🍝 to taste', 'a'.repeat(90)],
+  video: { contentUrl: 'https://example.com/a/very/long/address/that/does/not/fit/on/one/line.mp4' },
+};
+
+test('every screen fills its rows exactly, whatever the size and the characters', () => {
+  const recipes = [summary(awkward.name!, { isFavorite: true, tags: ['日本のカレーライス料理'], totalTimeMinutes: 65 }), summary('Soup')];
+  const notice = { tone: 'error' as const, message: 'This API key is read-only. '.repeat(8) };
+  for (const width of [1, 8, 24, 54, 64, 83, 84, 96, 200]) {
+    for (const height of [1, 4, 9, 16, 24, 60]) {
+      const view = { account: 'signed-in', line: { before: 'カレー\u2665', after: '👨‍👩‍👧x' }, typed: readTyped('curry'), selected: 0, loading: false } as const;
+      const screens: Canvas[] = [
+        drawStart(width, height, 'light', { ...view, recipes }),
+        drawStart(width, height, 'light', { ...view, recipes: [], account: 'signed-out', problem: notice.message }),
+        drawStart(width, height, 'light', { ...view, recipes, typed: readTyped('https://example.com/a') }),
+        drawSignIn(width, height, 'dark', { line: view.line, checking: false, problem: notice.message }),
+        drawLoading(width, height, 'dark', { account: 'signed-in', title: `Opening ${awkward.name}`, detail: 'Reading' }),
+        drawError(width, height, 'dark', { account: 'checking', message: notice.message, tips: ['Try again.'] }),
+        drawRecipe(width, height, 'light', { recipe: awkward, notice }),
+      ];
+      screens.forEach((canvas, index) => {
+        const rows = canvas.toRuns('light', 'fade').map((runs) => runs.map((run) => run.text).join(''));
+        assert.equal(rows.length, height);
+        for (const row of rows) assert.equal(getWidth(row), width, `screen ${index} at ${width}x${height}: "${row}"`);
+      });
+    }
+  }
+});
+
+test('without background colors, the chosen recipe is marked and boxes leave no stray edges', () => {
+  const canvas = drawStart(96, 26, 'light', {
+    account: 'signed-in', line: { before: '', after: '' }, typed: readTyped(''), selected: 1, loading: false,
+    recipes: [summary('Soup'), summary('Toast')],
+  });
+  const rows = canvas.toRuns('light', 'plain');
+  const inverse = rows.flat().filter((run) => run.inverse).map((run) => run.text).join('');
+  assert.match(inverse, /Toast/);
+  assert.doesNotMatch(inverse, /Soup/);
+  assert.ok(rows.flat().every((run) => run.backgroundColor === undefined));
+  // The rows between the logo and the shortcuts hold no half blocks.
+  assert.doesNotMatch(rows.slice(7).flat().map((run) => run.text).join(''), /[\u2580\u2584]/);
+});
+
+test('readTyped tells links, files, keys, and searches apart', () => {
+  assert.deepEqual(readTyped('  '), { kind: 'nothing' });
+  for (const search of ['tomato pasta', 'mac & cheese', 'no. 1 soup', 'chicken', '30 min. dinner']) {
+    assert.deepEqual(readTyped(search), { kind: 'search', query: search });
+  }
+  assert.deepEqual(readTyped('https://www.seriouseats.com/best-chili'), { kind: 'recipe', from: 'seriouseats.com' });
+  assert.deepEqual(readTyped('seriouseats.com/best-chili?x=1'), { kind: 'recipe', from: 'seriouseats.com' });
+  assert.deepEqual(readTyped('~/Desktop/My recipe.pdf'), { kind: 'recipe', from: 'My recipe.pdf' });
+  assert.deepEqual(readTyped('notes.md'), { kind: 'recipe', from: 'notes.md' });
+  assert.deepEqual(readTyped(`parsely_mcp_v1_${'a'.repeat(16)}_b`), { kind: 'key' });
+});
+
+test('the start screen says what Enter does', () => {
+  const recipes = [summary('Miso salmon', { isFavorite: true, totalTimeMinutes: 25, tags: ['Dinner'] })];
+  assert.match(start('', { recipes }), /Recent[^]*Miso salmon \u2665 +Dinner +25 min[^]*enter open/);
+  assert.match(start('miso', { recipes }), /In your cookbook[^]*Miso salmon/);
+  assert.match(start('https://example.com/a'), /\+ Get recipe from example\.com[^]*enter get/);
+  assert.match(start('zzz'), /Nothing saved matches "zzz"\./);
+  assert.match(start('zzz', { loading: true }), /Loading/);
+  assert.doesNotMatch(start('zzz'), /enter/);
+  assert.match(start('', { account: 'signed-out' }), /Not signed in[^]*Paste a recipe link[^]*ctrl\+l sign in/);
+  assert.match(start('soup', { account: 'signed-out' }), /not a link\. Sign in to search/);
+});
+
+test('a typed key is never shown', () => {
+  const key = `parsely_mcp_v1_${'a'.repeat(16)}_${'b'.repeat(43)}`;
+  assert.doesNotMatch(start(key), /parsely_mcp|aaa|bbb/);
+  assert.match(start(key), /Sign in with this key/);
+  const line = { before: key, after: '' };
+  assert.doesNotMatch(drawSignIn(96, 26, 'light', { line, checking: false, problem: '' }).toString(), /parsely_mcp|aaa|bbb/);
+});
+
+test('a long list and a long line scroll to keep the choice and the cursor in view', () => {
+  const recipes = Array.from({ length: 20 }, (_, index) => summary(`Recipe ${index + 1}.`));
+  const view = start('', { recipes, selected: 11 });
+  assert.match(view, /12\/20/);
+  assert.match(view, /Recipe 12\./);
+  assert.doesNotMatch(view, /Recipe 1\./);
+  assert.match(start(`https://example.com/${'a'.repeat(200)}/the-end`), /aaa\/the-end/);
+});
+
 test('recipe view shows servings only when they are known', () => {
-  assert.match(renderCard({ ...baseRecipe, servings: 2.5 }), /Servings[^]*2\.5/);
-  assert.match(renderCard({ ...baseRecipe, servings: 2.5 }, 80, 40), /Servings +2\.5/);
-  for (const width of [80, 132]) {
-    assert.doesNotMatch(renderCard({ ...baseRecipe, servings: 0, source: 'cloud' }, width), /Servings|Yield/);
+  for (const width of [54, 132]) {
+    assert.match(pages({ recipe: { ...baseRecipe, servings: 2.5 } }, width, 40)[0]!, /Servings 2\.5/);
+    assert.doesNotMatch(pages({ recipe: { ...baseRecipe, servings: 0 } }, width, 40)[0]!, /Servings|Yield/);
   }
 });
 
-test('recipe view shows the yield in words and the video', () => {
+test('recipe view shows the yield in words, the video, nutrition, and notes', () => {
   const recipe: Recipe = {
     ...baseRecipe,
-    servings: 12,
-    yieldText: '12 muffins',
+    servings: 20,
+    yieldText: '2 pies',
     video: { contentUrl: null, embedUrl: 'https://example.com/v/1' },
+    nutrition: { calories: '400 kcal', proteinContent: '20 g' },
+    personalNotes: 'Less salt.\nMore basil.',
   };
-  for (const width of [80, 132]) {
-    const view = renderCard(recipe, width);
-    assert.match(view, /Yield[^]*12 muffins/);
-    assert.match(view, /Video[^]*https:\/\/example\.com\/v\/1/);
-    assert.doesNotMatch(view, /Servings/);
-    assert.match(
-      renderCard({ ...recipe, servings: 20, yieldText: '2 pies' }, width),
-      /Servings[^]*20[^]*Yield[^]*2 pies/,
-    );
+  for (const width of [54, 132]) {
+    const view = pages({ recipe, sourceUrl: 'https://www.example.com/pie' }, width, 60)[0]!;
+    for (const text of ['Servings 20', 'Yield 2 pies', 'https://example.com/v/1', 'Calories 400 kcal', 'Protein 20 g', 'My notes', 'Less salt.', 'More basil.', 'example.com']) {
+      assert.ok(view.includes(text), `${text} at ${width}`);
+    }
   }
 });
 
-test('long yield and description never overwrite the title on a small terminal', () => {
-  const recipe: Recipe = {
-    ...baseRecipe,
-    name: 'Chocolate Cake',
-    prepTime: 20,
-    cookTime: 35,
-    totalTime: 95,
-    servings: 16,
-    yieldText: 'one 9" x 13" sheet cake, two 9" round layers, three 8" round layers, or 2 dozen cupcakes',
-    description: 'This cake is wonderfully moist and rich, and it goes together in one bowl. '.repeat(4),
-  };
-  for (const [width, height] of [[24, 23], [40, 23], [80, 14]] as const) {
-    const lines = renderCard(recipe, width, height).split('\n').map((line) => line.trim());
-    assert.deepEqual(lines.slice(0, 8), [
-      'Chocolate Cake',
-      'example.com',
-      '',
-      'Prep Time  20 min',
-      'Cook Time  35 min',
-      'Total Time 1h 35m',
-      '',
-      'Servings   16',
-    ]);
-    assert.match(lines[8]!, /^Yield {6}one/);
-    assert.match(lines.at(-1)!, /^1\/\d+/);
-  }
-
-  const longTitle = renderCard({ ...recipe, name: 'Very '.repeat(60) }, 24, 23);
-  assert.match(longTitle, /…\s+example\.com\s+Prep Time {2}20 min[^]*Servings/);
-});
-
-test('both recipe layouts show sections above their rows', () => {
+test('recipe view shows sections above their own rows', () => {
   const recipe: Recipe = {
     ...baseRecipe,
     ingredientRowSections: [undefined, 'Sauce'],
     recipeInstructions: ['Boil pasta.', { section: 'Sauce', itemListElement: [{ text: 'Simmer.' }] }],
   };
-  const wide = renderCard(recipe);
-  assert.match(wide, /□ pasta[^]*Sauce[^]*□ tomatoes/);
-  assert.match(wide, /01 +Boil pasta\.[^]*Sauce[^]*02 +Simmer\./);
-  assert.match(renderCard(recipe, 80, 40), /□ pasta\s+→ Sauce\s+□ tomatoes[^]*01 Boil pasta\.\s+→ Sauce\s+02 Simmer\./);
+  assert.match(pages({ recipe }, 54, 60)[0]!, /1 lb pasta[^]*Sauce[^]*tomatoes[^]*1 +Boil pasta\.[^]*Sauce[^]*2 +Simmer\./);
 });
 
-test('landing layout never allocates controls wider than available width', () => {
-  for (const width of [24, 30, 36, 44, 80, 120]) {
-    const layout = getLandingLayout(width, 72);
-    const availableWidth = Math.max(12, width - 6);
-
-    assert.ok(layout.contentWidth <= availableWidth);
-    assert.ok(layout.controlsWidth <= layout.contentWidth);
-    assert.ok(layout.inputWidth >= 12);
+test('every word of a long recipe can be scrolled to, at any size', () => {
+  const words = (prefix: string, count: number) => Array.from({ length: count }, (_, index) => `${prefix}${index}`);
+  const recipe: Recipe = {
+    ...baseRecipe,
+    description: words('about', 40).join(' '),
+    recipeIngredient: words('item', 30),
+    recipeInstructions: [words('step', 60).join(' '), words('more', 60).join(' ')],
+  };
+  const expected = [...words('about', 40), ...words('item', 30), ...words('step', 60), ...words('more', 60)];
+  for (const [width, height] of [[24, 12], [54, 21], [96, 26], [132, 40]] as const) {
+    const shown = new Set(pages({ recipe }, width, height).join(' ').split(/\s+/));
+    assert.deepEqual(expected.filter((word) => !shown.has(word)), [], `${width}x${height}`);
   }
 });
 
-test('landing layout hides action badge on narrow terminals', () => {
-  assert.equal(getLandingLayout(30, 7).showActionBadge, false);
-  assert.equal(getLandingLayout(80, 7).showActionBadge, true);
+test('a long error stays readable next to the recipe', () => {
+  const message = 'This API key is read-only. Create a key with full access in Parsely under Settings > AI apps, then run `parsely login`.';
+  const view = drawRecipe(96, 26, 'light', { recipe: baseRecipe, notice: { tone: 'error', message } }).toString();
+  assert.ok(view.replace(/\s+/g, ' ').includes(message));
+  assert.match(view, /Cookbook \/ Weeknight Pasta/);
 });
 
-test('splitTitle caps lines without returning oversized merged lines', () => {
-  const lines = splitTitle(
-    'Lemony Garlic Miso Chicken Pasta with Branzino Gochujang Matcha Butter Sauce and Extra Crunchy Shallots',
-    18,
-    3,
-  );
-
-  assert.equal(lines.length, 3);
-  for (const line of lines) {
-    assert.ok(Array.from(line).length <= 18);
-  }
-  assert.equal(lines.at(-1)?.endsWith('…'), true);
+test('leadingAmount finds the amount and leaves the ingredient', () => {
+  const amounts: Array<[string, string]> = [
+    ['1 tbsp olive oil', '1 tbsp'], ['1 1/2 cups flour', '1 1/2 cups'], ['1½ cups flour', '1½ cups'], ['½ onion', '½'],
+    ['2-3 basil leaves', '2-3'], ['1 to 2 tsp. salt', '1 to 2 tsp.'], ['250g butter', '250g'], ['1 (28 oz) can tomatoes', '1'],
+    ['2 large eggs', '2'], ['1 garlic clove', '1'], ['Salt and pepper', ''], ['7-Up', ''], ['1% milk', ''],
+  ];
+  for (const [text, amount] of amounts) assert.equal(leadingAmount(text), amount, text);
 });
 
-test('large display falls back to compact layout when recipe content exceeds height', () => {
-  const longRecipe: Recipe = {
-    ...baseRecipe,
-    recipeIngredient: Array.from({ length: 24 }, (_, index) => `Ingredient ${index + 1} with a descriptive amount`),
-    recipeInstructions: Array.from(
-      { length: 18 },
-      (_, index) => `Step ${index + 1} has enough detail to wrap across the instruction column on typical terminals.`,
-    ),
-  };
-
-  assert.equal(
-    shouldUseCompactRecipeLayout({
-      width: 132,
-      height: 40,
-      recipe: longRecipe,
-      ingredients: longRecipe.recipeIngredient ?? [],
-      instructions: longRecipe.recipeInstructions as string[],
-    }),
-    true,
-  );
-});
-
-test('large display can keep short recipes in full layout', () => {
-  assert.equal(
-    shouldUseCompactRecipeLayout({
-      width: 132,
-      height: 40,
-      recipe: baseRecipe,
-      ingredients: baseRecipe.recipeIngredient ?? [],
-      instructions: baseRecipe.recipeInstructions as string[],
-    }),
-    false,
-  );
-});
-
-test('medium-width display accounts for stacked sidebar height', () => {
-  const recipeWithNutrition: Recipe = {
-    ...baseRecipe,
-    nutrition: {
-      calories: '400 calories',
-      fatContent: '12 g',
-      proteinContent: '20 g',
-      carbohydrateContent: '48 g',
-      fiberContent: '6 g',
-      sugarContent: '8 g',
-      sodiumContent: '500 mg',
-    },
-  };
-
-  assert.equal(
-    shouldUseCompactRecipeLayout({
-      width: 118,
-      height: 34,
-      recipe: recipeWithNutrition,
-      ingredients: recipeWithNutrition.recipeIngredient ?? [],
-      instructions: recipeWithNutrition.recipeInstructions as string[],
-    }),
-    true,
-  );
-});
-
-test('compact footer preserves scroll affordance at very narrow widths', () => {
-  assert.match(buildCompactFooter(42, 2, 7), /^3\/8/);
-  assert.match(buildCompactFooter(42, 2, 7), /↑↓/u);
-});
-
-test('loading copy includes phase label and raw status detail', () => {
-  const status = { phase: 'ai' as const, message: 'Asking AI fallback to recover recipe data.' };
-
-  assert.equal(getLoadingCopy(status), 'Recovering recipe...');
-  assert.equal(getLoadingDetail(status), 'Asking AI fallback to recover recipe data.');
-  assert.equal(getLoadingDetail(null), '');
-});
-
-test('getLoadingDetail strips terminal escape sequences from status messages', () => {
-  assert.equal(
-    getLoadingDetail({ phase: 'browser', message: ' \u001b]2;title\u0007Loading \u001b[31mpage\u001b[0m ' }),
-    'Loading page',
-  );
+test('the loading screen strips terminal escape sequences from status messages', () => {
+  const view = drawLoading(60, 20, 'light', { account: 'checking', title: 'Getting the recipe', detail: ' \u001b]2;title\u0007Loading \u001b[31mpage\u001b[0m ' });
+  assert.match(view.toString(), /Getting the recipe[^]*Loading page/);
 });

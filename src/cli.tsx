@@ -80,12 +80,18 @@ const HELP_TEXT = `
     Results go to stdout; messages and errors go to stderr.
 
   TUI SHORTCUTS
-    s       Save displayed recipe to your Parsely cookbook
-    c       Copy recipe as Markdown to clipboard
-    e       Export recipe as a Markdown file in the current directory
-    n       Parse another recipe
-    ctrl+t  Toggle light/dark theme
-    q/esc   Quit
+    Start screen: paste a link or a file path, or type to search your cookbook.
+    up/down Choose a recipe, or scroll the open one
+    enter   Open, get, or sign in, as the screen says
+    ctrl+l  Sign in with a Parsely API key
+    esc     Clear what you typed, or go back
+    s       Save the open recipe to your Parsely cookbook
+    c       Copy it as Markdown to the clipboard
+    e       Export it as a Markdown file in the current directory
+    n       Get another recipe
+    q       Quit from the recipe
+    ctrl+t  Switch between light and dark
+    ctrl+c  Quit from anywhere
 `;
 
 async function main() {

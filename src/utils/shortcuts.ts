@@ -28,7 +28,7 @@ export function isThemeToggleShortcut(input: string, key: ShortcutKey): boolean 
 }
 
 export function isDisplayQuitShortcut(input: string, key: ShortcutKey): boolean {
-  return key.escape === true || input.toLowerCase() === 'q';
+  return key.ctrl !== true && input.toLowerCase() === 'q';
 }
 
 export function isDisplaySaveShortcut(input: string, key: ShortcutKey): boolean {

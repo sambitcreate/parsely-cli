@@ -16,6 +16,17 @@ const minutes = z.number().int().min(0).max(43_200);
 
 const READ_TOOLS = {
   parsely_connection_status: z.strictObject({}),
+  parsely_list_recipes: z.strictObject({
+    limit: z.number().int().min(1).max(20).optional(),
+    cursor: z.string().min(1).max(1024).optional(),
+    folderId: id.optional(),
+    favoritesOnly: z.boolean().optional(),
+    pinnedOnly: z.boolean().optional(),
+  }),
+  parsely_search_recipes: z.strictObject({
+    query: z.string().trim().min(1).max(200),
+    limit: z.number().int().min(1).max(20).optional(),
+  }),
   parsely_get_recipe: z.strictObject({ recipeId: id }),
   parsely_list_folders: z.strictObject({
     limit: z.number().int().min(1).max(100).optional(),
@@ -88,6 +99,7 @@ export interface StoredRecipe {
   ingredients: string[];
   instructions: string[];
   tags: string[];
+  isFavorite: boolean;
   folderId: string | null;
   version: number;
 }
@@ -133,7 +145,6 @@ export async function startFakeMcpServer(options: {
   const detail = ({ version: _version, ingredients, instructions, ...recipe }: StoredRecipe) => ({
     ...recipe,
     imageUrl: null,
-    isFavorite: false,
     isPinned: false,
     selectedServings: null,
     createdAt: 1,
@@ -149,6 +160,11 @@ export async function startFakeMcpServer(options: {
     revision: revision(recipes.get(recipe.recipeId)!),
   });
 
+  const summary = (recipe: StoredRecipe) => {
+    const { ingredients: _ingredients, instructions: _instructions, revision: _revision, ...rest } = detail(recipe);
+    return rest;
+  };
+
   const addRecipe = (fields: Partial<StoredRecipe> & Pick<StoredRecipe, 'title'>): StoredRecipe => {
     const recipe: StoredRecipe = {
       recipeId: `rec_${nextId++}`,
@@ -162,6 +178,7 @@ export async function startFakeMcpServer(options: {
       ingredients: ['1 onion'],
       instructions: ['Chop.'],
       tags: [],
+      isFavorite: false,
       folderId: null,
       version: 1,
       ...fields,
@@ -176,6 +193,20 @@ export async function startFakeMcpServer(options: {
   };
 
   const tools: { [T in Exclude<ToolName, 'parsely_connection_status'>]: (input: z.infer<(typeof TOOL_INPUT_SCHEMAS)[T]>) => object } = {
+    parsely_list_recipes: ({ limit = 20, folderId, favoritesOnly }) => {
+      const all = [...recipes.values()].reverse().filter((recipe) => (
+        (folderId === undefined || recipe.folderId === folderId) && (!favoritesOnly || recipe.isFavorite)
+      ));
+      return { recipes: all.slice(0, limit).map(summary), nextCursor: null, hasMore: all.length > limit };
+    },
+    // Like the real one, this also looks at the ingredients.
+    parsely_search_recipes: ({ query, limit = 20 }) => ({
+      query,
+      recipes: [...recipes.values()]
+        .filter((recipe) => [recipe.title, ...recipe.ingredients].some((text) => text.toLowerCase().includes(query.toLowerCase())))
+        .slice(0, limit)
+        .map(summary),
+    }),
     parsely_get_recipe: ({ recipeId }) => ({ recipe: detail(findRecipe(recipeId)) }),
     // Two per page, so callers that ignore `nextCursor` miss folders.
     parsely_list_folders: ({ cursor }) => {

@@ -43,20 +43,17 @@
   },
   "homepage": "https://github.com/sambitcreate/parsely-cli#readme",
   "dependencies": {
-    "cfonts": "^3.1.1",
+    "chalk": "^5.6.2",
     "cheerio": "^1.0.0",
     "dotenv": "^16.4.7",
     "ink": "^5.1.0",
-    "ink-big-text": "^2.0.0",
-    "ink-spinner": "^5.0.0",
-    "ink-text-input": "^6.0.0",
     "openai": "^6.37.0",
     "puppeteer-core": "^26.3.0",
     "react": "^18.3.1",
+    "string-width": "^7.2.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/ink-big-text": "^1.2.4",
     "@types/node": "^22.20.8",
     "@types/react": "^18.3.28",
     "tsx": "^4.19.2",

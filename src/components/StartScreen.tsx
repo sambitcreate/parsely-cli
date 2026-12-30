@@ -1,0 +1,259 @@
+import React, { useContext, useEffect, useRef, useState } from 'react';
+import { useInput } from 'ink';
+import { useLineEditor } from '../hooks/useLineEditor.js';
+import { PARSELY_API_KEY_PREFIX } from '../services/credentials.js';
+import type { CookbookRecipeSummary } from '../services/parsely-client.js';
+import type { ThemeMode } from '../theme.js';
+import { Canvas } from '../ui/canvas.js';
+import type { Line } from '../ui/line-editor.js';
+import { drawField, drawHeader, drawKeys, drawLogo, themeHint, type AccountStatus, type KeyHint } from '../ui/parts.js';
+import { formatMinutes, getUrlHost, normalizeRecipeUrl, sanitizeTerminalText } from '../utils/helpers.js';
+import { looksLikeLocalFilePath } from '../utils/input.js';
+import { isCtrlShortcut } from '../utils/shortcuts.js';
+import { fitText, getWidth, wrapText } from '../utils/text-layout.js';
+import { Screen, ThemeModeContext } from './Screen.js';
+
+const MAX_WIDTH = 60;
+const MAX_ROWS = 6;
+const SEARCH_DELAY_MS = 350;
+const MIN_SEARCH_LENGTH = 2;
+
+export type Typed =
+  | { kind: 'nothing' }
+  | { kind: 'search'; query: string }
+  /** `from` names the site or file. */
+  | { kind: 'recipe'; from: string }
+  | { kind: 'key' };
+
+/** What Enter should do with the typed text. */
+export function readTyped(text: string): Typed {
+  const typed = text.trim();
+  if (!typed) return { kind: 'nothing' };
+  // A pasted key must never be searched for or shown.
+  if (typed.includes(PARSELY_API_KEY_PREFIX)) return { kind: 'key' };
+  if (/^data:/i.test(typed)) return { kind: 'recipe', from: 'pasted data' };
+  if (looksLikeLocalFilePath(typed) || /^file:/i.test(typed)) {
+    return { kind: 'recipe', from: typed.split(/[\\/]/).filter(Boolean).at(-1) ?? typed };
+  }
+  if (/^[a-z][a-z\d+.-]*:\/\//i.test(typed) || /^[^\s/]+\.[a-z]{2,}(?::\d+)?(?:[/?#]\S*)?$/i.test(typed)) {
+    return { kind: 'recipe', from: getUrlHost(normalizeRecipeUrl(typed) ?? typed) };
+  }
+  return { kind: 'search', query: typed };
+}
+
+function matches({ title, tags }: CookbookRecipeSummary, query: string): boolean {
+  const wanted = query.toLowerCase();
+  return [title, ...tags].some((text) => text.toLowerCase().includes(wanted));
+}
+
+export interface StartView {
+  account: AccountStatus;
+  line: Line;
+  typed: Typed;
+  recipes: CookbookRecipeSummary[];
+  selected: number;
+  /** True until the list for the typed text has arrived. */
+  loading: boolean;
+  /** Something went wrong, in place of an empty list. */
+  problem?: string;
+}
+
+function drawRecipes(canvas: Canvas, x: number, y: number, width: number, view: StartView): void {
+  const { recipes, selected, typed } = view;
+  const wide = width === MAX_WIDTH;
+  const inner = width - 6;
+  const heading = typed.kind === 'search' ? 'In your cookbook' : 'Recent';
+  const room = Math.max(1, Math.min(MAX_ROWS, canvas.height - y - 6));
+
+  if (recipes.length === 0) {
+    const message = view.problem
+      ?? (view.loading ? 'Loading\u2026'
+        : typed.kind === 'search' ? `Nothing saved matches "${typed.query}".` : 'No recipes yet. Paste a link to get your first one.');
+    const lines = wrapText(message, inner).slice(0, room);
+    canvas.panel(x, y, width, lines.length + 3, 'panel');
+    canvas.text(x + 3, y + 1, heading, { fg: 'muted' });
+    lines.forEach((line, index) => canvas.text(x + 3, y + 2 + index, line, { fg: view.problem ? 'error' : 'ink' }));
+    return;
+  }
+
+  const first = Math.max(0, Math.min(selected - room + 1, recipes.length - room));
+  const shown = recipes.slice(first, first + room);
+  canvas.panel(x, y, width, shown.length + 3, 'panel');
+  canvas.text(x + 3, y + 1, heading, { fg: 'muted' });
+  if (recipes.length > room) {
+    const position = `${selected + 1}/${recipes.length}`;
+    canvas.text(x + width - 3 - position.length, y + 1, position, { fg: 'muted' });
+  }
+
+  shown.forEach((recipe, index) => {
+    const row = y + 2 + index;
+    const active = first + index === selected;
+    const on = (fg: 'ink' | 'heart' | 'accent' | 'muted') => ({ fg: active ? 'onAction' as const : fg });
+    if (active) canvas.fill(x + 1, row, width - 2, 1, 'action');
+
+    const time = recipe.totalTimeMinutes ? formatMinutes(recipe.totalTimeMinutes) : '';
+    canvas.text(x + width - 3 - getWidth(time), row, time, on('muted'));
+    const tag = wide ? fitText(recipe.tags[0] ?? '', 14) : '';
+    const tagX = x + width - 13 - getWidth(tag);
+    canvas.text(tagX, row, tag, on('accent'));
+
+    const end = tag ? tagX : x + width - 3 - getWidth(time);
+    const heart = recipe.isFavorite ? ' \u2665' : '';
+    const title = fitText(recipe.title, end - (x + 3) - (tag || time ? 2 : 0) - getWidth(heart));
+    canvas.text(canvas.text(x + 3, row, title, { ...on('ink'), bold: true }), row, heart, on('heart'));
+  });
+}
+
+export function drawStart(width: number, height: number, mode: ThemeMode, view: StartView): Canvas {
+  const canvas = new Canvas(width, height);
+  const { account, typed } = view;
+  const signedOut = account === 'signed-out';
+  drawHeader(canvas, account);
+
+  const tall = height >= 18;
+  if (tall) drawLogo(canvas, 3);
+  let y = tall ? 7 : 2;
+  const boxWidth = Math.min(MAX_WIDTH, canvas.width - 4);
+  const x = Math.floor((canvas.width - boxWidth) / 2);
+  drawField(canvas, {
+    x, y, width: boxWidth, line: view.line, button: '\u2192', masked: typed.kind === 'key',
+    placeholder: signedOut ? 'Paste a recipe link' : boxWidth === MAX_WIDTH ? 'Paste a link, or search your cookbook' : 'Paste a link, or search',
+  });
+  y += 3;
+
+  let enter = '';
+  if (typed.kind === 'recipe' || typed.kind === 'key') {
+    const [label, action] = typed.kind === 'key'
+      ? ['Sign in with this key', 'sign in']
+      : [`+ Get recipe from ${typed.from}`, 'get'];
+    const text = fitText(label, boxWidth - 8);
+    canvas.panel(x, y, getWidth(text) + 8, 3, 'add');
+    canvas.text(x + 4, y + 1, text, { fg: 'onAdd', bold: true });
+    enter = action;
+  } else if (signedOut) {
+    const message = view.problem
+      ?? (typed.kind === 'search' ? 'That is not a link. Sign in to search your cookbook.' : 'Sign in to see and search your cookbook here.');
+    const panelWidth = Math.min(boxWidth, getWidth(message) + 6);
+    const lines = wrapText(message, panelWidth - 6);
+    const panelX = Math.floor((canvas.width - panelWidth) / 2);
+    if (tall) {
+      canvas.center(y, fitText('Get the ingredients, directions, and timing from a link.', boxWidth), { fg: 'muted' });
+      y += 2;
+    }
+    canvas.panel(panelX, y, panelWidth, lines.length + 4, 'panel');
+    lines.forEach((line, index) => canvas.text(panelX + 3, y + 1 + index, line, { fg: view.problem ? 'error' : 'ink' }));
+    canvas.text(panelX + 3, y + lines.length + 2, ' ctrl+l sign in ', { fg: 'onAction', bg: 'action', bold: true });
+  } else {
+    drawRecipes(canvas, x, y, boxWidth, view);
+    if (view.recipes.length > 0) enter = 'open';
+  }
+
+  drawKeys(canvas, [
+    ...(enter === 'open' ? [['\u2191\u2193', 'choose'] as KeyHint] : []),
+    ...(enter ? [['enter', enter] as KeyHint] : []),
+    ...(typed.kind === 'nothing' ? [] : [['esc', 'clear'] as KeyHint]),
+    ...themeHint(mode),
+    ['ctrl+c', 'exit'],
+  ]);
+  return canvas;
+}
+
+export interface StartScreenProps {
+  width: number;
+  height: number;
+  account: AccountStatus;
+  /** The newest recipes, or null while they load. */
+  recent: CookbookRecipeSummary[] | null;
+  problem?: string;
+  /** What was typed before a recipe that could not be opened. */
+  initialText?: string;
+  search: (query: string, signal: AbortSignal) => Promise<CookbookRecipeSummary[]>;
+  onGetRecipe: (input: string) => void;
+  onOpenRecipe: (recipe: CookbookRecipeSummary) => void;
+  /** With a key when one was typed here. */
+  onSignIn: (apiKey?: string) => void;
+}
+
+export function StartScreen({
+  width, height, account, recent, problem, initialText, search, onGetRecipe, onOpenRecipe, onSignIn,
+}: StartScreenProps) {
+  const mode = useContext(ThemeModeContext);
+  const editor = useLineEditor(initialText);
+  const typed = readTyped(editor.text);
+  const query = account === 'signed-in' && typed.kind === 'search' ? typed.query : '';
+  const [found, setFound] = useState<{ query: string; recipes: CookbookRecipeSummary[]; problem?: string }>();
+  const [selectedId, setSelectedId] = useState<string>();
+  const searched = useRef(new Map<string, CookbookRecipeSummary[]>());
+
+  useEffect(() => {
+    // The recent list answers short searches. The server allows a limited number of requests an hour.
+    if (query.length < MIN_SEARCH_LENGTH) return undefined;
+    const known = searched.current.get(query);
+    if (known) {
+      setFound({ query, recipes: known });
+      return undefined;
+    }
+    const controller = new AbortController();
+    const timer = setTimeout(() => {
+      search(query, controller.signal).then((recipes) => {
+        searched.current.set(query, recipes);
+        if (!controller.signal.aborted) setFound({ query, recipes });
+      }, (error: unknown) => {
+        if (controller.signal.aborted) return;
+        setFound({ query, recipes: [], problem: error instanceof Error ? sanitizeTerminalText(error.message) : 'The search failed.' });
+      });
+    }, SEARCH_DELAY_MS);
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
+  }, [query, search]);
+
+  const local = (recent ?? []).filter((recipe) => !query || matches(recipe, query));
+  const answer = query && found?.query === query ? found : undefined;
+  // The server also looks inside recipes, so its list replaces the local one unless it failed.
+  const recipes = answer && !answer.problem ? answer.recipes : local;
+  const selected = Math.max(0, recipes.findIndex((recipe) => recipe.recipeId === selectedId));
+
+  useInput((input, key) => {
+    if (isCtrlShortcut(input, key, 'l')) {
+      if (account === 'signed-out') onSignIn();
+      return;
+    }
+    if (key.escape) {
+      editor.clear();
+      return;
+    }
+    if (key.upArrow || key.downArrow) {
+      const next = recipes[selected + (key.upArrow ? -1 : 1)];
+      if (next) setSelectedId(next.recipeId);
+      return;
+    }
+    if (!key.return) {
+      const before = editor.current();
+      editor.edit(input, key);
+      if (editor.current() !== before) setSelectedId(undefined);
+      return;
+    }
+    const text = editor.current().trim();
+    const now = readTyped(text);
+    if (now.kind === 'recipe') onGetRecipe(text);
+    else if (now.kind === 'key') onSignIn(text);
+    // Enter can arrive before the list for the latest letters is drawn. Open only what is on screen.
+    else if (account === 'signed-in' && text === editor.text.trim() && recipes[selected]) onOpenRecipe(recipes[selected]);
+  });
+
+  return (
+    <Screen
+      canvas={drawStart(width, height, mode, {
+        account,
+        line: editor.line,
+        typed,
+        recipes,
+        selected,
+        loading: query.length >= MIN_SEARCH_LENGTH ? !answer : !problem && recent === null,
+        problem: answer?.problem ?? problem,
+      })}
+    />
+  );
+}
