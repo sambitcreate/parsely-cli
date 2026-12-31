@@ -208,8 +208,8 @@ Your key is kept in the macOS keychain, or on Linux in the system keyring if `se
 ## Troubleshooting
 
 - **"No recipe data was found on this page."** Open a link to one full recipe, not to a list of recipes. Sign in, so Parsely can try too.
-- **"Chrome or Chromium was not found on this computer."** Install one of them, or set `CHROME_PATH` to the full path of another Chromium browser.
-- **"The site refused to show this page to this computer."** Sign in, so Parsely can try. Some sites refuse everybody.
+- **"Chrome or Chromium was not found on this computer".** Install one of them, or set `CHROME_PATH` to the full path of another Chromium browser.
+- **"The site refused to show this page to this computer".** Sign in, so Parsely can try. Some sites refuse everybody.
 - **Chrome does not start in a container.** Its sandbox needs rights that many containers do not have. If you trust the container, set `PARSELY_DISABLE_BROWSER_SANDBOX=1`.
 - **Pages do not load behind a company proxy.** Reading on this computer ignores proxy settings.
 - **"This may not be saved."** The answer from Parsely got lost. Look in `parsely list`, or save the link again.
