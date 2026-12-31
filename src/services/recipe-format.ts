@@ -142,14 +142,23 @@ export function recipeVideoUrl(recipe: Recipe): string | undefined {
   return recipe.video?.contentUrl || recipe.video?.url || recipe.video?.embedUrl || undefined;
 }
 
+/** Text from a page, with a backslash before what would start HTML, a link or an image. */
+function plain(text: string): string {
+  const hasLink = /\][(\[:]/.test(text);
+  return text.replace(/(\\*)(<(?=[a-z/!?])|\[)/gi, (match: string, slashes: string, start: string) => (
+    // A backslash that is already there would undo the new one.
+    start === '[' && !hasLink ? match : `${slashes}${slashes}\\${start}`
+  ));
+}
+
 export function formatRecipeMarkdown(recipe: Recipe): string {
   const lines: string[] = [];
-  const title = recipe.name?.trim() || 'Untitled Recipe';
+  const title = plain(recipe.name?.trim() || 'Untitled Recipe');
   lines.push(`# ${title}`);
   lines.push('');
 
   if (recipe.description?.trim()) {
-    lines.push(recipe.description.trim());
+    lines.push(plain(recipe.description.trim()));
     lines.push('');
   }
 
@@ -157,23 +166,23 @@ export function formatRecipeMarkdown(recipe: Recipe): string {
   if (recipe.prepTime > 0) meta.push(`- **Prep:** ${formatMinutes(recipe.prepTime)}`);
   if (recipe.cookTime > 0) meta.push(`- **Cook:** ${formatMinutes(recipe.cookTime)}`);
   if (recipe.totalTime > 0) meta.push(`- **Total:** ${formatMinutes(recipe.totalTime)}`);
-  for (const { label, value } of yieldRows(recipe)) meta.push(`- **${label}:** ${value}`);
+  for (const { label, value } of yieldRows(recipe)) meta.push(`- **${label}:** ${plain(value)}`);
   if (recipe.tags && recipe.tags.length > 0) {
-    meta.push(`- **Tags:** ${recipe.tags.join(', ')}`);
+    meta.push(`- **Tags:** ${plain(recipe.tags.join(', '))}`);
   }
   if (recipe.originalUrl) {
-    meta.push(`- **Source:** ${recipe.originalUrl}`);
+    meta.push(`- **Source:** ${plain(recipe.originalUrl)}`);
   }
   const videoUrl = recipeVideoUrl(recipe);
-  if (videoUrl) meta.push(`- **Video:** ${videoUrl}`);
+  if (videoUrl) meta.push(`- **Video:** ${plain(videoUrl)}`);
   if (meta.length > 0) {
     lines.push(...meta, '');
   }
 
   const pushRows = (rows: RecipeRow[], marker: (index: number) => string) => {
     rows.forEach(({ text, heading }, index) => {
-      if (heading) lines.push(...(index > 0 ? [''] : []), `### ${heading.replace(/\s+/g, ' ')}`, '');
-      lines.push(`${marker(index)} ${text}`);
+      if (heading) lines.push(...(index > 0 ? [''] : []), `### ${plain(heading.replace(/\s+/g, ' '))}`, '');
+      lines.push(`${marker(index)} ${plain(text)}`);
     });
   };
 
@@ -195,7 +204,7 @@ export function formatRecipeMarkdown(recipe: Recipe): string {
   }
 
   for (const [heading, text] of [['Notes', recipe.notes], ['My notes', recipe.personalNotes]]) {
-    if (text?.trim()) lines.push('', `## ${heading}`, '', text.trim());
+    if (text?.trim()) lines.push('', `## ${heading}`, '', plain(text.trim()));
   }
 
   if (recipe.nutrition) {
@@ -208,7 +217,7 @@ export function formatRecipeMarkdown(recipe: Recipe): string {
       ['Fiber', nutrition.fiberContent],
       ['Sugar', nutrition.sugarContent],
       ['Sodium', nutrition.sodiumContent],
-    ] as const).flatMap(([label, value]) => (value ? [`- ${label}: ${value}`] : []));
+    ] as const).flatMap(([label, value]) => (value ? [`- ${label}: ${plain(value)}`] : []));
     if (nutritionLines.length > 0) {
       lines.push('', '## Nutrition', '', ...nutritionLines);
     }

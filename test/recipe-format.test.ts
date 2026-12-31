@@ -179,3 +179,24 @@ test('the address that Parsely gives a file is not shown as its source', () => {
   assert.equal(readRecipeJson(recipe).sourceUrl, null);
   assert.doesNotMatch(formatRecipeMarkdown(recipe), /Source|parsely-cli/);
 });
+
+test('text from a page cannot become HTML, a link or an image in Markdown', () => {
+  const markdown = formatRecipeMarkdown({
+    name: 'Cake <img src=x>',
+    description: '![x](https://track.example/p.png) and [click](javascript:alert(1)) or \\[two](https://a.example)',
+    prepTime: 0, cookTime: 0, totalTime: 0, servings: 0,
+    recipeIngredient: ['<script>alert(1)</script>', '[salt][1]', '1 cup sugar [optional]', 'Bake < 5 min'],
+    ingredientRowSections: ['<b>Top</b>'],
+    recipeInstructions: ['Mix.'],
+    tags: ['<i>sweet'],
+    notes: '[1]: https://a.example\n<!-- hidden',
+    nutrition: { calories: '<u>9' },
+    source: 'browser',
+  });
+  // A backslash before each of these makes a Markdown reader show it as it is.
+  const live = markdown.replace(/\\./g, '');
+  assert.doesNotMatch(live, /<[a-z/!]/i);
+  assert.doesNotMatch(live, /\[[^\]]*\][(\[:]/);
+  assert.match(markdown, /- \[ \] 1 cup sugar \[optional\]\n/);
+  assert.match(markdown, /- \[ \] Bake < 5 min\n/);
+});
