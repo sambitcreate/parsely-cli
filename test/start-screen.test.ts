@@ -346,6 +346,6 @@ test('a file that needs an account says how to sign in with the keys here', asyn
   fs.writeFileSync(path.join(dir, 'soup.md'), '# Soup');
   await see(/Not signed in/);
   await press(path.join(dir, 'soup.md'), ENTER);
-  await see(/needs an account\.\s+Press esc, then ctrl\+l/);
+  await see(/needs an account\.\s+Press esc,\s+then ctrl\+l/);
   assert.doesNotMatch(screen(), /parsely login/);
 });
