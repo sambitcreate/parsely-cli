@@ -365,6 +365,13 @@ test('bad input is explained: misuse exits 2 before any request, server limits e
   const limit = await cli(['edit', recipeId, '--servings', '0']);
   assert.equal(limit.code, 1);
   assert.match(limit.err, /^Parsely did not accept this input: .*at servings$/m);
+
+  const search = await cli(['search', 'x'.repeat(300)]);
+  assert.equal(search.code, 1);
+  assert.match(search.err, /^Parsely did not accept this input: .*at query$/m);
+  const page = await cli(['list', '--cursor', 'bogus']);
+  assert.equal(page.code, 1);
+  assert.match(page.err, /--cursor[^]*without it/);
   const badServer = await runCliCommand(parseCommand(['status']), {
     stdout: new PassThrough(), env: { PARSELY_API_URL: 'http://parsely.us' },
     credentialOptions: { configDir, keychainBackend: null, env: {} },
@@ -559,7 +566,7 @@ test('status says when a key has full access and no end', async (t) => {
 
 test('an ID that is not in the cookbook is not found, whatever it looks like', async (t) => {
   const { cli } = await setup(t);
-  for (const id of ['rec_999', 'nonsense', 'https://example.com/soup']) {
+  for (const id of ['rec_999', 'nonsense', 'https://example.com/soup', 'x'.repeat(300)]) {
     for (const args of [['get', id], ['remove', id, '--yes'], ['move', id, '--no-folder'], ['favorite', id], ['pin', id]]) {
       const missing = await cli([...args, '--json']);
       assert.equal(missing.code, 4, args.join(' '));

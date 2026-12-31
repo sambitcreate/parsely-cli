@@ -219,7 +219,8 @@ export async function startFakeMcpServer(options: {
   };
 
   const tools: { [T in Exclude<ToolName, 'parsely_connection_status'>]: (input: z.infer<(typeof TOOL_INPUT_SCHEMAS)[T]>) => object } = {
-    parsely_list_recipes: ({ limit = 20, folderId, favoritesOnly, pinnedOnly }) => {
+    parsely_list_recipes: ({ limit = 20, cursor, folderId, favoritesOnly, pinnedOnly }) => {
+      if (cursor !== undefined) throw invalid();
       if (Number(folderId !== undefined) + Number(favoritesOnly === true) + Number(pinnedOnly === true) > 1) throw invalid();
       const all = [...recipes.values()].reverse().filter((recipe) => (
         (folderId === undefined || recipe.folderId === folderId)

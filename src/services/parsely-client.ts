@@ -248,13 +248,21 @@ async function retryOnce<T>(
 
 const INVALID_INPUT = 'The cookbook tool input is invalid.';
 
+/** Parsely answers bad arguments in protocol terms, so say what it did not accept. `inWords` replaces an answer that names nothing. */
+function explainInput(error: ParselyApiError, inWords = INVALID_INPUT): ParselyApiError {
+  const [, details] = error.message.match(/^MCP error -32602: Input validation error: Invalid arguments for tool \S+: ([\s\S]+)$/) ?? [];
+  if (details) return new ParselyApiError(`Parsely did not accept this input: ${details}`, 400, 'invalid_request');
+  return error.message === INVALID_INPUT ? new ParselyApiError(inWords, error.status, error.code) : error;
+}
+
 /** Parsely calls an ID that it cannot read invalid, and not unknown. */
 async function onRecipe<T>(recipeId: string, request: Promise<T>): Promise<T> {
   try {
     return await request;
   } catch (error) {
     if (!(error instanceof ParselyApiError) || error.status === 404) throw error;
-    if (error.code !== 'not_found' && error.message !== INVALID_INPUT) throw error;
+    const isBadId = error.message === INVALID_INPUT || /^Parsely did not accept this input: .*\brecipeId\b/s.test(error.message);
+    if (error.code !== 'not_found' && !isBadId) throw error;
     throw new ParselyApiError(
       `No recipe with the ID "${recipeId}" in your cookbook. Find IDs with \`parsely list\` or \`parsely search\`.`,
       400,
@@ -435,14 +443,20 @@ export class ParselyClient {
     throw new ParselyApiError(`Unexpected MCP response for ${name}`, 502);
   }
 
-  private async callReadTool<T>(name: string, args: Record<string, unknown>, signal?: AbortSignal): Promise<T> {
-    return await retryOnce(() => this.callMcpTool<T>(name, args, signal), { signal });
+  private async callReadTool<T>(
+    name: string,
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+    invalidMessage?: string,
+  ): Promise<T> {
+    try {
+      return await retryOnce(() => this.callMcpTool<T>(name, args, signal), { signal });
+    } catch (error) {
+      throw error instanceof ParselyApiError ? explainInput(error, invalidMessage) : error;
+    }
   }
 
-  /**
-   * Call a tool that changes the cookbook. The server hides these tools from
-   * read-only keys and answers bad arguments in protocol terms, so explain both.
-   */
+  /** Call a tool that changes the cookbook. The server hides these tools from read-only keys, so explain that. */
   private async callWriteTool<T>(
     name: string,
     args: Record<string, unknown>,
@@ -460,14 +474,7 @@ export class ParselyClient {
         }
         throw new ParselyApiError(ERROR_CODE_MESSAGES.read_only!, 403, 'read_only');
       }
-      const [, details] = error.message.match(/^MCP error -32602: Input validation error: Invalid arguments for tool \S+: ([\s\S]+)$/) ?? [];
-      if (details) {
-        throw new ParselyApiError(`Parsely did not accept this input: ${details}`, 400, 'invalid_request');
-      }
-      if (error.message === INVALID_INPUT) {
-        throw new ParselyApiError(invalidMessage, error.status, error.code);
-      }
-      throw error;
+      throw explainInput(error, invalidMessage);
     }
   }
 
@@ -511,7 +518,9 @@ export class ParselyClient {
     if (options.folderId) args.folderId = options.folderId;
     if (options.favoritesOnly) args.favoritesOnly = true;
     if (options.pinnedOnly) args.pinnedOnly = true;
-    return await this.callReadTool('parsely_list_recipes', args, signal);
+    return await this.callReadTool('parsely_list_recipes', args, signal, options.cursor
+      ? 'Parsely did not accept this --cursor. List again without it, and then use the new "nextCursor".'
+      : undefined);
   }
 
   async searchRecipes(
