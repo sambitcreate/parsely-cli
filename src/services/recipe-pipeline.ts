@@ -3,8 +3,9 @@ import { connect } from './account.js';
 import type { CredentialStoreOptions } from './credentials.js';
 import type { CloudParseResult, MultimodalParsePayload, ParselyClient } from './parsely-client.js';
 import { fromEphemeralRecipe, ingredientRows, instructionRows } from './recipe-format.js';
+import { extractRecipeFromHtml } from './page-recipe.js';
 import { recipePage } from './recipe-page.js';
-import { extractRecipeFromHtml, scrapeRecipe, ScrapeError, type Recipe, type ScrapeFailure } from './scraper.js';
+import { scrapeRecipe, ScrapeError, type Recipe, type ScrapeFailure } from './scraper.js';
 import {
   exitCodeForError, EXIT_CODES, inWords, notSignedIn, ParselyApiError, ReadingError, SIGN_IN_ADVICE,
 } from '../utils/errors.js';

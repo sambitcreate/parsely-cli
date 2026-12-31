@@ -8,15 +8,8 @@ import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
-import {
-  buildBrowserArgs,
-  containsBrowserChallenge,
-  extractRecipeFromHtml,
-  findChrome,
-  isBrowserSandboxError,
-  scrapeRecipe,
-  tidyRecipeText,
-} from '../src/services/scraper.js';
+import { containsBrowserChallenge, extractRecipeFromHtml, tidyRecipeText } from '../src/services/page-recipe.js';
+import { buildBrowserArgs, findChrome, isBrowserSandboxError, scrapeRecipe } from '../src/services/scraper.js';
 import {
   safePublicFetch,
   safePublicFetchWithRedirects,
