@@ -291,6 +291,17 @@ test('signed out, links are read here only', async (t) => {
   assert.deepEqual(server.parses, []);
 });
 
+test('a link on stdin is read as a link', async (t) => {
+  const { server, read } = await setUp(t);
+  const result = await read('-', pie, { save: 'auto', stdin: Readable.from([` ${LINK}\n`]) });
+  assert.equal(result.recipe.name, 'Apple pie');
+  assert.equal(result.saved, true);
+  assert.deepEqual([...server.recipes.values()].map(({ sourceUrl }) => sourceUrl), [LINK]);
+  // A link among other words is part of the notes.
+  const notes = await read('-', pie, { stdin: Readable.from([`# Chili\n- Beans\n1. See ${LINK}`]) });
+  assert.equal(notes.recipe.name, 'Chili');
+});
+
 test('a recipe with something missing says that it was not saved, unless it was not to be', async (t) => {
   const { read } = await setUp(t, { signedIn: false });
   assert.match((await read(LINK, noSteps, { save: 'auto' })).warning!, /^Not saved\. The recipe has no steps\./);

@@ -151,7 +151,7 @@ export async function resolveAndParseRecipe(
   rawInput: string | undefined,
   options: ParsePipelineOptions = {},
 ): Promise<ParsePipelineResult> {
-  const classified = classifyRecipeInput(rawInput, { cwd: options.cwd, stdinIsTTY: options.stdinIsTTY });
+  let classified = classifyRecipeInput(rawInput, { cwd: options.cwd, stdinIsTTY: options.stdinIsTTY });
   const { onStatus, signal } = options;
   let save = options.save ?? false;
   const client = connect(options);
@@ -175,7 +175,11 @@ export async function resolveAndParseRecipe(
     }
   }
 
-  const payload = classified.type === 'url' ? undefined : await readLocalInputPayload(classified, options.stdin);
+  let payload = classified.type === 'url' ? undefined : await readLocalInputPayload(classified, options.stdin);
+  if (classified.type === 'stdin' && /^https?:\/\/\S+$/i.test(payload!.content)) {
+    classified = classifyRecipeInput(payload!.content);
+    payload = undefined;
+  }
   const url = classified.type === 'url' ? classified.url : undefined;
   const reading = payload ? readFileHere(payload) : await readLink(url!, options);
   const { recipe, problem } = reading;
