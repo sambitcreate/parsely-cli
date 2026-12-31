@@ -19,6 +19,7 @@ import {
   fromMcpRecipeDetail,
 } from './services/recipe-format.js';
 import {
+  mayBeSaved,
   notSavedWarning,
   resolveAndParseRecipe,
   saveDisplayedRecipe,
@@ -299,7 +300,7 @@ export function App({
     }, (err: unknown) => {
       const notice = unsavedNotice(err);
       // Without an answer it can be saved after all.
-      if (notice.message.startsWith('This may')) noteNewRecipe();
+      if (mayBeSaved(err)) noteNewRecipe();
       updateOpen(request, () => ({ saving: false, notice }));
       const message = explainUnsaved(err).replace(/^Not saved\./, `${title} was not saved.`).replace(/^This may/, `${title} may`);
       if (currentRequest.current !== request) setStartNotice(message);

@@ -97,12 +97,27 @@ async function readFileHere({ kind, content }: MultimodalParsePayload, signal: A
   }
 }
 
+const NO_SECOND_COPY = 'Saving it again does not make a second copy.';
+
+/** Parsely may have saved it, because its answer did not come through. */
+export function mayBeSaved(error: unknown): boolean {
+  return [error, (error as Error | undefined)?.cause].some((item) => (
+    item instanceof ParselyApiError && ['timeout', 'unreadable', 'no_answer'].includes(item.code ?? '')
+  ));
+}
+
 export function notSavedWarning(error: unknown): string {
   const message = (error instanceof Error && error.message) || NOT_SAVED;
-  const answerLost = error instanceof ParselyApiError && (error.code === 'timeout' || error.code === 'unreadable');
-  return answerLost
-    ? `This may not be saved. ${message} Saving it again does not make a second copy.`
-    : `Not saved. ${message}`;
+  return mayBeSaved(error) ? `This may not be saved. ${message} ${NO_SECOND_COPY}` : `Not saved. ${message}`;
+}
+
+/** For an error that ends the command, which has no warning to say this in. */
+function withSaveHint(error: ParselyApiError): ParselyApiError {
+  return mayBeSaved(error)
+    ? new ParselyApiError(
+      `${error.message} It may be saved all the same. ${NO_SECOND_COPY}`, error.status, error.code, error.retryAfterSeconds,
+    )
+    : error;
 }
 
 /** Sends the recipe itself, so Parsely saves what the person sees. */
@@ -153,9 +168,13 @@ async function readByParsely(
 /** Neither side could read all of it. The reason that helps most comes first. */
 function combineErrors({ problem, error: localError }: LocalReading, error: ParselyApiError): Error {
   const chromeMissing = localError?.chromeMissing;
-  if (error.status === 422) {
+  // With HTTP 400 Parsely says that it did not get the page.
+  if (error.status === 422 || (error.status === 400 && localError)) {
     const message = problem ? `${error.message} This computer: ${problem}` : error.message;
-    return new ReadingError(message, { noRecipe: true, chromeMissing }, error);
+    const wasSeen = !localError || localError.reason === 'no-recipe' || (error.status === 422 && localError.reason === 'refused');
+    return new ReadingError(
+      message, { noRecipe: wasSeen && !localError?.tryLater, chromeMissing }, localError?.tryLater ? localError : error,
+    );
   }
   const exitCode = exitCodeForError(error);
   return problem && (exitCode === EXIT_CODES.temporary || exitCode === EXIT_CODES.auth)
@@ -171,7 +190,15 @@ export async function resolveAndParseRecipe(
   let classified = classifyRecipeInput(rawInput, { cwd: options.cwd });
   const { onStatus, signal } = options;
   let save = options.save ?? false;
-  const client = connect(options);
+  let client: ParselyClient | null = null;
+  let accountError: Error | undefined;
+  try {
+    client = connect(options);
+  } catch (error) {
+    // This computer can still read the recipe.
+    if (save === true || exitCodeForError(error) !== EXIT_CODES.auth) throw error;
+    accountError = error as Error;
+  }
   if (save === true && !client) {
     throw notSignedIn('Saving to your cookbook needs an account.');
   }
@@ -189,7 +216,7 @@ export async function resolveAndParseRecipe(
       const canGoOn = exitCode === EXIT_CODES.temporary || exitCode === EXIT_CODES.auth;
       if (save === true || signal?.aborted || !canGoOn) throw error;
       save = false;
-      warning = notSavedWarning(error);
+      warning = `Not saved. ${(error as Error).message}`;
       saveError = error;
     }
   }
@@ -211,9 +238,9 @@ export async function resolveAndParseRecipe(
     recipe: localRecipe, classified, saved: false, isPrivate: Boolean(payload), warning: note, saveError,
   });
   /** For a recipe that is not complete enough to save. */
-  const readPartly = (localRecipe: Recipe, reason: string): ParsePipelineResult => {
+  const readPartly = (localRecipe: Recipe, reason: string, cause?: Error): ParsePipelineResult => {
     if (!save) return readHere(localRecipe, reason);
-    saveError = new Error(reason);
+    saveError = cause ? new ReadingError(reason, {}, cause) : new Error(reason);
     return readHere(localRecipe, notSavedWarning(saveError));
   };
   const fromParsely = (result: ServerReading): ParsePipelineResult => ({
@@ -229,26 +256,32 @@ export async function resolveAndParseRecipe(
 
   if (recipe && !problem) {
     options.onRecipe?.(recipe);
+    if (save && accountError) {
+      saveError = accountError;
+      return readHere(recipe, notSavedWarning(accountError));
+    }
     if (!client || !save) return readHere(recipe, warning);
     onStatus?.('Saving to your Parsely cookbook…');
     try {
       return fromParsely(await upload(client, recipe, url && recipe.originalUrl, { folderId, onWait }));
     } catch (error) {
-      if (save === true) throw error;
+      if (save === true) throw error instanceof ParselyApiError ? withSaveHint(error) : error;
       saveError = error;
       return readHere(recipe, notSavedWarning(error));
     }
   }
 
   if (!client) {
-    if (recipe) return readPartly(recipe, `${problem} ${SIGN_IN_ADVICE}`);
+    const advice = accountError?.message ?? SIGN_IN_ADVICE;
+    if (recipe) return readPartly(recipe, `${problem} ${advice}`, accountError);
     if (reading.error) {
       const { message, reason, chromeMissing } = reading.error;
-      throw new ReadingError(
-        message, { noRecipe: reason === 'no-recipe', chromeMissing, signedOut: !DEAD_LINKS.includes(reason) }, reading.error,
-      );
+      const canHelp = !DEAD_LINKS.includes(reason);
+      throw new ReadingError(accountError && canHelp ? `${message} ${advice}` : message, {
+        noRecipe: reason === 'no-recipe', chromeMissing, signedOut: canHelp && !accountError,
+      }, reading.error);
     }
-    throw notSignedIn('Only Parsely can read this, which needs an account.');
+    throw accountError ?? notSignedIn('Only Parsely can read this, which needs an account.');
   }
 
   if (problem && payload && Buffer.byteLength(payload.content) > MAX_LOCAL_TEXT_BYTES) {
@@ -267,9 +300,9 @@ export async function resolveAndParseRecipe(
   } catch (error) {
     if (signal?.aborted || !(error instanceof ParselyApiError) || isOnlyAboutSaving(error)) throw error;
     if (recipe && save !== true && exitCodeForError(error) === EXIT_CODES.temporary) {
-      return readPartly(recipe, `${problem} Parsely could not read the rest: ${error.message}`);
+      return readPartly(recipe, `${problem} Parsely could not read the rest: ${error.message}`, error);
     }
-    throw combineErrors(reading, error);
+    throw combineErrors(reading, save ? withSaveHint(error) : error);
   }
   return fromParsely(save === true ? requireSaved(result) : result);
 }

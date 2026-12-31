@@ -6,7 +6,7 @@ import path from 'node:path';
 import { Readable } from 'node:stream';
 import { resolveAndParseRecipe, saveDisplayedRecipe, type ParsePipelineOptions } from '../src/services/recipe-pipeline.js';
 import { ScrapeError, type Recipe } from '../src/services/scraper.js';
-import { exitCodeForError, ReadingError } from '../src/utils/errors.js';
+import { describeError, exitCodeForError, ReadingError } from '../src/utils/errors.js';
 import { startFakeMcpServer } from './support/fake-mcp-server.js';
 
 const API_KEY = `parsely_mcp_v1_${'c'.repeat(16)}_${'d'.repeat(43)}`;
@@ -185,6 +185,27 @@ test('when nobody can read a link, one error gives both reasons and nothing is s
   assert.equal(later.exitCode, 6);
 });
 
+test('a site that is down for a moment can be tried again, also when Parsely cannot reach it either', async (t) => {
+  const down = new ScrapeError('The site has a problem right now (HTTP 503). Try again later.', 'unavailable', { tryLater: true });
+  const cannotFetch = [400, { error: 'Failed to fetch the recipe page' }] as [number, object];
+  for (const [here, answer, expected] of [
+    [down, undefined, { code: 'unavailable', exitCode: 6 }],
+    [down, cannotFetch, { code: 'unavailable', exitCode: 6 }],
+    [missing, undefined, { code: 'error', exitCode: 1 }],
+    [missing, cannotFetch, { code: 'error', exitCode: 1 }],
+    [nothing, undefined, { code: 'no_recipe', exitCode: 1 }],
+    [nothing, cannotFetch, { code: 'no_recipe', exitCode: 1 }],
+  ] as const) {
+    const { read } = await setUp(t, { parse: () => answer });
+    await assert.rejects(read(LINK, here, { save: 'auto' }), (error: Error) => {
+      const { code, exitCode } = describeError(error);
+      assert.deepEqual({ code, exitCode }, expected, here.message);
+      assert.ok(error.message.includes(here.message));
+      return true;
+    });
+  }
+});
+
 test('an address that must not be opened is not given to Parsely either', async (t) => {
   const { server, read } = await setUp(t);
   const refused = new ScrapeError('Blocked unsafe DNS resolution.', 'blocked');
@@ -239,6 +260,61 @@ test('a save that fails never loses the recipe, and says what to do', async (t) 
     const strict = await failure(read(LINK, pie, { save: true }));
     assert.match(strict.message, reason);
     assert.equal(strict.exitCode, exitCode);
+  }
+});
+
+/** Lets the request through, and then loses the answer. */
+const lose = (how: () => Response): typeof fetch => async (...args) => { await fetch(...args); return how(); };
+const broken = (code: string) => (): never => { throw new TypeError('fetch failed', { cause: Object.assign(new Error('closed'), { code }) }); };
+
+test('a save whose answer is lost is never called "not saved"', async (t) => {
+  for (const how of [
+    broken('UND_ERR_SOCKET'), broken('ECONNRESET'),
+    () => new Response('<h1>Bad gateway</h1>', { status: 502 }), () => new Response('', { status: 504 }),
+  ]) {
+    const { server, read } = await setUp(t, { pages: { [LINK]: page(soup) } });
+    const fetchImpl = lose(how);
+    const result = await read(LINK, pie, { save: 'auto', fetchImpl });
+    assert.equal(server.recipes.size, 1);
+    assert.equal(result.saved, false);
+    assert.match(result.warning!, /^This may not be saved\. .+ Saving it again does not make a second copy\.$/);
+
+    for (const here of [pie, noSteps]) {
+      const strict = await failure(read(LINK, here, { save: true, fetchImpl }));
+      assert.match(strict.message, /It may be saved all the same\. Saving it again does not make a second copy\.$/);
+      assert.equal(strict.exitCode, 6);
+    }
+    // When Parsely reads the page, it saves too.
+    assert.match((await read(LINK, noSteps, { save: 'auto', fetchImpl })).warning!, /^This may not be saved\. The recipe has no steps\./);
+    assert.doesNotMatch((await failure(read(LINK, nothing, { fetchImpl }))).message, /saved/);
+  }
+
+  // These never reached Parsely, or got a clear answer.
+  const { read } = await setUp(t);
+  for (const how of [broken('ECONNREFUSED'), broken('ENOTFOUND'), () => Response.json({ error: 'internal' }, { status: 500 })]) {
+    assert.match((await read(LINK, pie, { save: 'auto', fetchImpl: async () => how() })).warning!, /^Not saved\. /);
+  }
+});
+
+test('a key that is not a key at all does not stop a link from being read', async (t) => {
+  const { dir, server, read } = await setUp(t);
+  const credentialOptions = { configDir: dir, keychainBackend: null, env: { PARSELY_API_URL: server.baseUrl, PARSELY_API_KEY: 'placeholder' } };
+  const reason = /Invalid Parsely API key format/;
+  const result = await read(LINK, pie, { save: 'auto', credentialOptions });
+  assert.equal(result.recipe.name, 'Apple pie');
+  assert.match(result.warning!, /^Not saved\. Invalid Parsely API key format/);
+  assert.equal((await read(LINK, pie, { credentialOptions })).warning, undefined);
+  assert.match((await read(LINK, noSteps, { credentialOptions })).warning!, /^The recipe has no steps\. Invalid Parsely/);
+
+  const none = await failure(read(LINK, nothing, { save: 'auto', credentialOptions }));
+  assert.match(none.message, /^No recipe data was found on this page\. Invalid Parsely/);
+  assert.equal(none.exitCode, 1);
+  const file = path.join(dir, 'notes.md');
+  fs.writeFileSync(file, '# Chili');
+  for (const attempt of [read(LINK, new Error('unused'), { save: true, credentialOptions }), read(file, new Error('unused'), { credentialOptions })]) {
+    const refused = await failure(attempt);
+    assert.match(refused.message, reason);
+    assert.equal(refused.exitCode, 3);
   }
 });
 

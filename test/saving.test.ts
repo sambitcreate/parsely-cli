@@ -79,7 +79,7 @@ test('a save without a clear answer is looked up in the cookbook', async (t) => 
     props: { scrapeLocalUrl: reads(soup) },
     parse: () => {
       server.addRecipe({ title: 'Soup' });
-      return [200, []];
+      return [502, []];
     },
   });
   await see(/Miso salmon/);

@@ -199,12 +199,17 @@ function readWait(headers: Headers, body: Json | null): number | undefined {
   return undefined;
 }
 
+/** The connection was there and broke, so the server may have acted on the request. */
+const BROKEN_CONNECTIONS = ['UND_ERR_SOCKET', 'UND_ERR_HEADERS_TIMEOUT', 'ECONNRESET', 'EPIPE'];
+
 /** Turn a failed parse response into an error that says what to do and keeps the server's code. */
 function parseError(response: Response, body: Json | null, label: string, noEndpoint: string): ParselyApiError {
   const { status } = response;
   const wait = readWait(response.headers, body);
   const error = typeof body?.error === 'string' ? body.error : undefined;
   if (response.ok && !error) return new ParselyApiError(UNREADABLE_ANSWER, 502, 'unreadable');
+  // A gateway speaks for a server that may have done its work.
+  if (status >= 500 && !error) return new ParselyApiError(withWait(`Parsely did not answer (HTTP ${status}).`, wait), status, 'no_answer', wait);
 
   let code = error && /^[a-z]+(_[a-z]+)*$/.test(error) ? error : undefined;
   if (error && !code) {
@@ -338,13 +343,11 @@ export class ParselyClient {
     } catch (error) {
       if (signal?.aborted) throw error;
       const { host } = new URL(this.baseUrl);
-      throw new ParselyApiError(
-        timeout.aborted
-          ? `${host} took too long to respond. Please try again.`
-          : `Could not reach ${host}. Check your internet connection.`,
-        0,
-        timeout.aborted ? 'timeout' : 'network',
-      );
+      if (timeout.aborted) throw new ParselyApiError(`${host} took too long to respond. Please try again.`, 0, 'timeout');
+      const reason = ((error as Error).cause as NodeJS.ErrnoException | undefined)?.code ?? '';
+      throw BROKEN_CONNECTIONS.includes(reason)
+        ? new ParselyApiError(`The connection to ${host} broke before it answered.`, 0, 'no_answer')
+        : new ParselyApiError(`Could not reach ${host}. Check your internet connection.`, 0, 'network');
     }
     if (response.status >= 300 && response.status < 400) {
       throw new ParselyApiError(
