@@ -1,7 +1,7 @@
 {
   "name": "@sambitcreate/parsely-cli",
-  "version": "3.1.0",
-  "description": "A smart recipe scraper CLI with interactive TUI built on Ink",
+  "version": "4.0.0",
+  "description": "Read recipes from links and files in your terminal, and keep them in your Parsely cookbook. JSON output for scripts and AI agents.",
   "type": "module",
   "main": "dist/cli.js",
   "bin": {
@@ -9,7 +9,7 @@
   },
   "scripts": {
     "start": "tsx src/cli.tsx",
-    "dev": "tsx watch src/cli.tsx",
+    "dev": "node --watch --import tsx src/cli.tsx",
     "build": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\" && tsc",
     "prepublishOnly": "npm run build",
     "test": "tsx --import ./test/support/isolate.mjs --test \"test/**/*.test.ts\"",
@@ -17,10 +17,15 @@
   },
   "keywords": [
     "recipe",
-    "scraper",
+    "recipes",
+    "parsely",
+    "cookbook",
+    "cooking",
+    "recipe-scraper",
+    "json",
+    "markdown",
+    "ai-agents",
     "cli",
-    "tui",
-    "ink",
     "terminal"
   ],
   "license": "MIT",
@@ -29,10 +34,7 @@
   },
   "files": [
     "dist",
-    "public/parsely-logo.svg",
-    "package.json",
-    "README.md",
-    "LICENSE"
+    "CHANGELOG.md"
   ],
   "repository": {
     "type": "git",
