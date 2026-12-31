@@ -6,6 +6,7 @@ import {
   type CredentialStoreOptions,
 } from './credentials.js';
 import { ParselyClient, type ConnectionStatusResult } from './parsely-client.js';
+import { ParselyApiError } from '../utils/errors.js';
 
 interface AccountOptions {
   credentialOptions?: CredentialStoreOptions;
@@ -22,19 +23,36 @@ export function connect(options: AccountOptions & { apiUrl?: string } = {}): Par
   });
 }
 
+interface SignedIn {
+  connection: ConnectionStatusResult;
+  saved: ReturnType<typeof saveCredentials>;
+  /** A read-only key cannot save recipes. */
+  readOnly: boolean;
+  /** When the key stops working, if the server says so. */
+  expiresAt?: Date;
+}
+
 /** Checks the key with the server, and stores it only when it works. */
 export async function signIn(
   apiKey: string,
   { baseUrl, credentialOptions, fetchImpl, signal }: AccountOptions & { baseUrl: string; signal?: AbortSignal },
-): Promise<{ connection: ConnectionStatusResult; saved: ReturnType<typeof saveCredentials> }> {
+): Promise<SignedIn> {
   const client = new ParselyClient({ apiKey, baseUrl, fetchImpl });
   await client.initialize(signal);
-  const connection = await client.checkConnectionStatus(signal);
+  const connection = await client.checkConnectionStatus(signal).catch((error: unknown) => {
+    if (!(error instanceof ParselyApiError) || error.status !== 401) throw error;
+    throw new ParselyApiError('Parsely rejected this key. Copy all of it, or create a new one.', error.status, error.code);
+  });
   signal?.throwIfAborted();
   const saved = saveCredentials(
     apiKey,
     baseUrl === DEFAULT_PARSELY_API_URL ? undefined : baseUrl,
     credentialOptions,
   );
-  return { connection, saved };
+  return {
+    connection,
+    saved,
+    readOnly: connection.access !== 'cookbook-read-write',
+    expiresAt: connection.expiresAt === undefined ? undefined : new Date(connection.expiresAt),
+  };
 }

@@ -235,7 +235,7 @@ test('a read-only key, a rejected key, and no key are told apart from an older s
   ]) {
     const refused = await readOnly.cli(args);
     assert.equal(refused.code, 3, args.join(' '));
-    assert.match(refused.err, /This API key is read-only/);
+    assert.match(refused.err, /^This key is read only\. Create one with Full access to save recipes\.$/);
     assert.equal(refused.out, '');
   }
   assert.equal((await readOnly.cli(['folders'])).code, 0);
@@ -369,6 +369,23 @@ test('create warns about duplicates when the recipe may have been saved without 
     create(async () => Response.json({ error: 'rate_limited' }, { status: 429 })),
     (error: Error) => /Too many requests/.test(error.message) && !warning.test(error.message),
   );
+});
+
+test('a stop signal ends a command at once', async (t) => {
+  let asked = () => {};
+  const { server, configDir } = await setup(t, { before: () => { asked(); return new Promise(() => {}); } });
+  const env = {
+    PATH: process.env['PATH'], HOME: configDir, PARSELY_DISABLE_KEYCHAIN: '1',
+    PARSELY_API_KEY: API_KEY, PARSELY_API_URL: server.baseUrl,
+  };
+  for (const [signal, expected] of [['SIGTERM', 143], ['SIGHUP', 129]] as const) {
+    const waiting = new Promise<void>((resolve) => { asked = resolve; });
+    const child = spawn(process.execPath, ['--import', 'tsx', cliPath, 'folders'], { cwd: path.dirname(cliPath), env });
+    const exited = new Promise((resolve) => { child.once('exit', resolve); });
+    await waiting;
+    child.kill(signal);
+    assert.equal(await exited, expected);
+  }
 });
 
 test('the installed command passes these outcomes on as exit codes, with errors on stderr', async (t) => {

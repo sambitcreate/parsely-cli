@@ -122,6 +122,9 @@ async function main() {
   }
 
   if (shouldBypassInteractiveTui(command, { stdoutIsTTY, stdinIsTTY })) {
+    // Puppeteer listens to these signals too, which would otherwise keep the command running without Chrome.
+    process.once('SIGTERM', () => process.exit(143));
+    process.once('SIGHUP', () => process.exit(129));
     const result = await runCliCommand(command, { stdoutIsTTY, stdinIsTTY });
     if (result.exitCode) process.exitCode = result.exitCode;
     return;

@@ -228,6 +228,11 @@ function createCaptureStream(): { stream: PassThrough; read: () => string } {
   return { stream, read: () => output };
 }
 
+/** This computer finds no recipe behind a link. */
+async function readNothing(): Promise<never> {
+  throw new Error('This page has no recipe.');
+}
+
 test('end-to-end CLI flow: login, status, list, search, get, URL save, local multimodal save, stdin, logout', async () => {
   const server = await startMockParselyServer();
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'parsely-e2e-'));
@@ -297,7 +302,9 @@ test('end-to-end CLI flow: login, status, list, search, get, URL save, local mul
       const err = createCaptureStream();
       const cmd = parseCliArgs(['https://example.com/roast-chicken', '--save', '--folder', 'Weeknight', '--json']);
       assert.equal(cmd.kind, 'parse');
-      await runCliCommand(cmd, { stdout: out.stream, stderr: err.stream, credentialOptions: credOpts, env: {} });
+      await runCliCommand(cmd, {
+        stdout: out.stream, stderr: err.stream, credentialOptions: credOpts, env: {}, scrapeLocalUrl: readNothing,
+      });
       const parsed = JSON.parse(out.read()) as { id: string; title: string; rating: number; recipeId: string };
       assert.equal(parsed.title, 'Crisp Herb Roast Chicken');
       assert.equal(parsed.rating, 4.8);
@@ -429,46 +436,6 @@ const localRecipe: Recipe = {
   source: 'browser',
 };
 
-test('a read falls back to local extraction when the cloud cannot serve it, but a rejected key or a save does not', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'parsely-fallback-'));
-  let status = 503;
-  let body: object = { error: 'nope' };
-  let localCalls = 0;
-  const run = async (args: string[]) => {
-    const out = createCaptureStream();
-    const err = createCaptureStream();
-    await runCliCommand(parseCommand(args), {
-      ...loggedInEnv('https://parsely.us', dir),
-      stdout: out.stream,
-      stderr: err.stream,
-      fetchImpl: async () => Response.json(body, { status }),
-      scrapeLocalUrl: async () => {
-        localCalls += 1;
-        return { ...localRecipe };
-      },
-    });
-    return { out: out.read(), err: err.read() };
-  };
-
-  try {
-    const read = await run(['https://example.com/soup', '--json']);
-    assert.equal(JSON.parse(read.out).title, 'Local Soup');
-    assert.match(read.err, /Parsed locally/);
-    await assert.rejects(run(['https://example.com/soup', '--json', '--save']), /nope/);
-    status = 401;
-    await assert.rejects(run(['https://example.com/soup', '--json']), /nope/);
-    assert.equal(localCalls, 1);
-
-    status = 200;
-    body = { success: false, error: 'service_unavailable' };
-    assert.equal(JSON.parse((await run(['https://example.com/soup', '--json'])).out).title, 'Local Soup');
-    await assert.rejects(run(['https://example.com/soup', '--json', '--save']));
-    assert.equal(localCalls, 2);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
 test('an unreachable server is named, and a read still works locally', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'parsely-offline-'));
   const options = {
@@ -516,24 +483,26 @@ test('redirects are refused so the key never follows them', async () => {
   }
 });
 
-test('--save exits non-zero when the server parsed but did not save', async () => {
+test('--save fails with the reason when Parsely read a recipe but did not save it', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'parsely-unsaved-'));
   const out = createCaptureStream();
-  const err = createCaptureStream();
   try {
-    const result = await runCliCommand(parseCommand(['https://example.com/soup', '--save', '--json']), {
-      ...loggedInEnv('https://parsely.us', dir),
-      stdout: out.stream,
-      stderr: err.stream,
-      fetchImpl: async () => Response.json({
-        success: true, autoSaved: false, recipeId: 'rec_public', warning: 'Too many saves', recipe: SAMPLE_EPHEMERAL,
-      }),
-    });
-    assert.equal(result.exitCode, 1);
-    const printed = JSON.parse(out.read());
-    assert.equal(printed.saved, false);
-    assert.equal(printed.id, 'ephem_123', 'the ID of a recipe that is not in the cookbook must not replace this one');
-    assert.match(err.read(), /Too many saves[\s\S]*not saved/);
+    for (const input of ['https://example.com/soup', '-']) {
+      await assert.rejects(runCliCommand(parseCommand([input, '--save', '--json']), {
+        ...loggedInEnv('https://parsely.us', dir),
+        stdin: Readable.from(['# Soup']),
+        stdout: out.stream,
+        scrapeLocalUrl: readNothing,
+        fetchImpl: async () => Response.json({
+          success: true, autoSaved: false, saved: false, recipeId: 'rec_public', warning: 'Too many saves.', recipe: SAMPLE_EPHEMERAL,
+        }),
+      }), (error) => {
+        assert.equal((error as Error).message, 'Too many saves.');
+        assert.equal(exitCodeForError(error), 6);
+        return true;
+      });
+    }
+    assert.equal(out.read(), '');
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -750,26 +719,6 @@ test('pressing s on a file recipe that the server declines to save shows its rea
   }
 });
 
-test('--save on a file passes on why the server did not save it', async () => {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'parsely-file-unsaved-'));
-  const err = createCaptureStream();
-  try {
-    const result = await runCliCommand(parseCommand(['-', '--save', '--json']), {
-      ...loggedInEnv('https://parsely.us', dir),
-      stdin: Readable.from(['# Soup']),
-      stdout: createCaptureStream().stream,
-      stderr: err.stream,
-      fetchImpl: async () => Response.json({
-        success: true, saved: false, warning: 'Your cookbook is full.', recipe: SAMPLE_EPHEMERAL,
-      }),
-    });
-    assert.equal(result.exitCode, 1);
-    assert.match(err.read(), /Your cookbook is full\.[\s\S]*not saved/);
-  } finally {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
-
 test('cloud parse errors say what to do instead of printing server codes, and set the exit code', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'parsely-parse-errors-'));
   const parse = async (input: string, status: number, body: unknown) => {
@@ -779,6 +728,7 @@ test('cloud parse errors say what to do instead of printing server codes, and se
         stdin: Readable.from(['# Soup']),
         stdout: createCaptureStream().stream,
         stderr: createCaptureStream().stream,
+        scrapeLocalUrl: async () => ({ ...localRecipe }),
         fetchImpl: async () => Response.json(body, { status }),
       });
     } catch (error) {
@@ -791,15 +741,17 @@ test('cloud parse errors say what to do instead of printing server codes, and se
     for (const input of ['https://example.com/soup', '-']) {
       for (const [status, body, code, message] of [
         [401, { error: 'invalid_token' }, 3, /expired or revoked\. Run `parsely login`/],
+        [401, { error: 'Invalid or expired Parsely API key.' }, 3, /expired or revoked\. Run `parsely login`/],
         [200, { success: false, error: 'invalid_token' }, 3, /Run `parsely login`/],
         [200, { success: false, error: 'insufficient_scope' }, 3, /does not have the access/],
         [200, { success: false, error: 'not_found' }, 4, /could not find/],
         [404, { error: 'Folder not found.' }, 4, /^Folder not found\.$/],
-        [429, { error: 'rate_limited' }, 1, /Too many requests/],
-        [503, { error: 'service_unavailable' }, 1, /temporarily unavailable/],
+        [429, { error: 'rate_limited' }, 6, /Too many requests/],
+        [503, { error: 'service_unavailable' }, 6, /temporarily unavailable/],
         // Sentences are written for people already, so they pass through.
         [422, { error: 'Could not find a recipe in this input.' }, 1, /^Could not find a recipe in this input\.$/],
-        [500, null, 1, /HTTP 500/],
+        [500, null, 6, /HTTP 500/],
+        [200, null, 6, /could not be read/],
       ] as Array<[number, unknown, number, RegExp]>) {
         const result = await parse(input, status, body);
         assert.match(result.message, message);
