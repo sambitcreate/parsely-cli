@@ -254,7 +254,7 @@ function parseArgs(argv: string[]): CliCommand {
   const json = switches.has('--json') || (!markdown && /\.json$/i.test(output ?? ''));
   const yes = switches.has('--yes');
   const limit = values['--limit'] === undefined ? MAX_LIMIT : parseLimit(values['--limit']);
-  // Fail here even if the command never contacts Parsely, such as a logged-out URL parse.
+  // Fail here even if the command never contacts Parsely, such as reading a link while signed out.
   if (apiUrl !== undefined) resolveApiBaseUrl(apiUrl, {});
 
   const common = { json, apiUrl };

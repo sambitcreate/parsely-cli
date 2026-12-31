@@ -11,7 +11,7 @@ import type { MultimodalKind, MultimodalParsePayload } from '../services/parsely
 export const MAX_LOCAL_TEXT_BYTES = 200 * 1024; // 200 KB
 /** Web pages and recipe data are read on this computer first, so they can be larger than what the server takes. */
 const MAX_LOCAL_PAGE_BYTES = 5 * 1024 * 1024;
-export const MAX_LOCAL_BINARY_BYTES = 4 * 1024 * 1024; // 4 MB, the server's limit
+const MAX_LOCAL_BINARY_BYTES = 4 * 1024 * 1024; // 4 MB, the server's limit
 
 export type ClassifiedRecipeInput =
   | { type: 'url'; url: string }

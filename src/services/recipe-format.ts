@@ -239,7 +239,7 @@ export function formatRecipeListMarkdown(recipes: CookbookRecipeSummary[]): stri
   }).join('\n')}\n`;
 }
 
-export function slugifyRecipeTitle(title?: string): string {
+function slugifyRecipeTitle(title?: string): string {
   const slug = (title ?? 'recipe')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')

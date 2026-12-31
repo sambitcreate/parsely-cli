@@ -387,7 +387,7 @@ test('signed out, a link is read on this computer', async () => {
       scrapeLocalUrl: async () => {
         localCalled = true;
         return {
-          name: 'Local Fallback Soup',
+          name: 'Local Broth',
           description: 'Extracted locally.',
           prepTime: 5,
           cookTime: 15,
@@ -401,13 +401,13 @@ test('signed out, a link is read on this computer', async () => {
     });
 
     assert.equal(localCalled, true);
-    assert.equal(JSON.parse(out.read()).title, 'Local Fallback Soup');
+    assert.equal(JSON.parse(out.read()).title, 'Local Broth');
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
 });
 
-function loggedInEnv(apiUrl: string, dir: string) {
+function signedInEnv(apiUrl: string, dir: string) {
   const env = { PARSELY_API_KEY: TEST_API_KEY, PARSELY_API_URL: apiUrl };
   return { env, credentialOptions: { configDir: dir, keychainBackend: null, env } };
 }
@@ -432,7 +432,7 @@ const localRecipe: Recipe = {
 test('an unreachable server is named, and a read still works locally', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'parsely-offline-'));
   const options = {
-    ...loggedInEnv('https://parsely.us', dir),
+    ...signedInEnv('https://parsely.us', dir),
     fetchImpl: async () => { throw new TypeError('fetch failed'); },
     scrapeLocalUrl: async () => ({ ...localRecipe }),
   };
@@ -465,7 +465,7 @@ test('redirects are refused so the key never follows them', async () => {
   try {
     const url = `http://127.0.0.1:${(origin.address() as { port: number }).port}`;
     await assert.rejects(
-      runCliCommand(parseCommand(['list']), loggedInEnv(url, dir)),
+      runCliCommand(parseCommand(['list']), signedInEnv(url, dir)),
       /redirected the request/,
     );
     assert.equal(targetHits, 0);
@@ -482,7 +482,7 @@ test('--save fails with the reason when Parsely read a recipe but did not save i
   try {
     for (const input of ['https://example.com/soup', '-']) {
       await assert.rejects(runCliCommand(parseCommand([input, '--save', '--json']), {
-        ...loggedInEnv('https://parsely.us', dir),
+        ...signedInEnv('https://parsely.us', dir),
         stdin: Readable.from(['# Soup']),
         stdout: out.stream,
         scrapeLocalUrl: readNothing,
@@ -506,7 +506,7 @@ test('server text cannot carry terminal escapes, and auth codes become instructi
   const out = createCaptureStream();
   try {
     await runCliCommand(parseCommand(['search', 'soup', '--markdown']), {
-      ...loggedInEnv('https://parsely.us', dir),
+      ...signedInEnv('https://parsely.us', dir),
       stdout: out.stream,
       fetchImpl: async () => Response.json({
         jsonrpc: '2.0',
@@ -526,7 +526,7 @@ test('server text cannot carry terminal escapes, and auth codes become instructi
 
     await assert.rejects(
       runCliCommand(parseCommand(['list']), {
-        ...loggedInEnv('https://parsely.us', dir),
+        ...signedInEnv('https://parsely.us', dir),
         fetchImpl: async () => Response.json({ error: 'invalid_token' }, { status: 401 }),
       }),
       /Run `parsely login`/,
@@ -536,7 +536,7 @@ test('server text cannot carry terminal escapes, and auth codes become instructi
   }
 });
 
-test('status exits non-zero when logged out, and --output keeps stdout empty', async () => {
+test('status exits non-zero when signed out, and --output keeps stdout empty', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'parsely-status-'));
   const credentialOptions = { configDir: dir, keychainBackend: null, env: {} };
   try {
@@ -569,7 +569,7 @@ test('cloud parse errors say what to do instead of printing server codes, and se
   const parse = async (input: string, status: number, body: unknown) => {
     try {
       await runCliCommand(parseCommand([input, '--save']), {
-        ...loggedInEnv('https://parsely.us', dir),
+        ...signedInEnv('https://parsely.us', dir),
         stdin: Readable.from(['# Soup']),
         stdout: createCaptureStream().stream,
         stderr: createCaptureStream().stream,
@@ -621,7 +621,7 @@ test('get prints the recipe instead of opening the UI when there is no keyboard'
   const get = async (stdinIsTTY: boolean) => {
     const out = createCaptureStream();
     const result = await runCliCommand(parseCommand(['get', 'rec_1']), {
-      ...loggedInEnv(server.baseUrl, dir), stdout: out.stream, stdoutIsTTY: true, stdinIsTTY,
+      ...signedInEnv(server.baseUrl, dir), stdout: out.stream, stdoutIsTTY: true, stdinIsTTY,
     });
     return { opensUi: result.openTui !== undefined, out: out.read() };
   };
