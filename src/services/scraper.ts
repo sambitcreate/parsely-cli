@@ -40,9 +40,7 @@ export interface RecipeVideoMetadata {
   uploadDate?: string | null;
 }
 
-export type RecipeInstruction =
-  | string
-  | { section?: string; text?: string; itemListElement?: Array<{ text?: string }> };
+export type RecipeInstruction = string | { text: string; section?: string };
 
 export interface Recipe {
   id?: string;
@@ -84,23 +82,12 @@ export interface Recipe {
   source: 'browser' | 'cloud' | 'cookbook';
 }
 
-export type ScrapePhase = 'browser' | 'cloud' | 'done' | 'error';
-
-export interface ScrapeStatus {
-  phase: ScrapePhase;
-  message: string;
-  recipe?: Recipe;
-}
-
 /**
  * Why a page gave no recipe. `unreadable` is a file or a page that is too large,
  * and `blocked` is an address on a private network.
  */
 export type ScrapeFailure =
   | 'invalid-link' | 'blocked' | 'unreachable' | 'missing' | 'refused' | 'unavailable' | 'timeout' | 'unreadable' | 'no-recipe';
-
-/** A failure that may be gone in a while. */
-const TRY_LATER_EXIT_CODE = 6;
 
 export class ScrapeError extends CliError {
   readonly tryLater: boolean;
@@ -112,7 +99,7 @@ export class ScrapeError extends CliError {
     readonly reason: ScrapeFailure,
     { tryLater = false, chromeMissing = false }: { tryLater?: boolean; chromeMissing?: boolean } = {},
   ) {
-    super(message, tryLater ? TRY_LATER_EXIT_CODE : EXIT_CODES.error);
+    super(message, tryLater ? EXIT_CODES.temporary : EXIT_CODES.error);
     this.name = 'ScrapeError';
     this.tryLater = tryLater;
     this.chromeMissing = chromeMissing;
@@ -274,15 +261,6 @@ function pickRecipe(recipes: JsonLdNode[], pageTitles: string[]): JsonLdNode | n
   }
 
   return best?.recipe ?? null;
-}
-
-/**
- * Find the Recipe object in the JSON-LD script blocks. With several, prefer one
- * named in `pageTitles`, then one with both ingredients and steps, then the first.
- * Handles direct Recipe type, @graph arrays, and nested lists.
- */
-export function findRecipeJson(scripts: string[], pageTitles: string[] = []): Record<string, unknown> | null {
-  return pickRecipe(collectJsonLd(scripts).recipes, pageTitles);
 }
 
 function findPageTitles($: cheerio.CheerioAPI): string[] {
@@ -1057,7 +1035,7 @@ function describeStartFailure(error: unknown): string {
 async function readWithChrome(
   chromePath: string,
   url: string,
-  onStatus: (status: ScrapeStatus) => void,
+  onStatus: (message: string) => void,
   signal?: AbortSignal,
 ): Promise<Recipe> {
   const { signal: timedSignal, cleanup } = createTimedSignal(signal, CHROME_TIMEOUT_MS);
@@ -1129,7 +1107,7 @@ async function readWithChrome(
 
     let complete = await read();
     let checking = containsBrowserChallenge(html);
-    if (!complete && checking) onStatus({ phase: 'browser', message: 'The site is checking the browser. Waiting\u2026' });
+    if (!complete && checking) onStatus('The site is checking the browser. Waiting\u2026');
     const checkEnds = Date.now() + BROWSER_CHECK_TIMEOUT_MS;
     while (!complete) {
       await page.waitForNetworkIdle({ idleTime: 500, timeout: NETWORK_IDLE_TIMEOUT_MS }).catch(() => undefined);
@@ -1161,11 +1139,16 @@ async function readWithChrome(
 /*  Public orchestrator                                                */
 /* ------------------------------------------------------------------ */
 
-async function readRecipe(
+/**
+ * Read the recipe on a page with this computer: from a plain download when it
+ * holds a complete recipe, or else with Chrome. A recipe may come back with only
+ * ingredients or only steps. Throws a `ScrapeError`, or an `AbortError`.
+ */
+export async function scrapeRecipe(
   url: string,
-  onStatus: (status: ScrapeStatus) => void,
-  signal: AbortSignal | undefined,
-  locateChrome: () => Promise<string | null>,
+  onStatus: (message: string) => void,
+  signal?: AbortSignal,
+  locateChrome: () => Promise<string | null> = findChrome,
 ): Promise<Recipe> {
   const address = normalizeRecipeUrl(url);
   if (!address) throw new ScrapeError('Invalid URL. Please enter a valid http or https recipe URL.', 'invalid-link');
@@ -1175,7 +1158,7 @@ async function readRecipe(
   let partial: Recipe | undefined;
   let failure: ScrapeError | undefined;
 
-  onStatus({ phase: 'browser', message: 'Downloading the page\u2026' });
+  onStatus('Downloading the page\u2026');
   try {
     const recipe = await readDownload(address, chromePath ? DOWNLOAD_BEFORE_CHROME_TIMEOUT_MS : PAGE_TIMEOUT_MS, signal);
     if (isComplete(recipe)) return recipe;
@@ -1188,14 +1171,10 @@ async function readRecipe(
   if (!chromePath) {
     if (partial) return partial;
     if (failure?.reason !== 'no-recipe' && failure?.reason !== 'refused') throw failure;
-    throw new ScrapeError(
-      `${failure.message} Chrome or Chromium was not found on this computer, and some pages can only be read with it.`,
-      failure.reason,
-      { tryLater: failure.tryLater, chromeMissing: true },
-    );
+    throw new ScrapeError(failure.message, failure.reason, { tryLater: failure.tryLater, chromeMissing: true });
   }
 
-  onStatus({ phase: 'browser', message: 'Opening the page in Chrome\u2026' });
+  onStatus('Opening the page in Chrome\u2026');
   try {
     const recipe = await readWithChrome(chromePath, address, onStatus, signal);
     return partial && !isComplete(recipe) && countRows(partial) >= countRows(recipe) ? partial : recipe;
@@ -1207,27 +1186,5 @@ async function readRecipe(
     throw failure.reason === 'unreachable'
       ? failure
       : new ScrapeError(`${failure.message} ${error.message}`, failure.reason, { tryLater: failure.tryLater });
-  }
-}
-
-/**
- * Read the recipe on a page with this computer: from a plain download when it
- * holds a complete recipe, or else with Chrome. A recipe may come back with only
- * ingredients or only steps. Throws a `ScrapeError`, or an `AbortError`.
- */
-export async function scrapeRecipe(
-  url: string,
-  onStatus: (status: ScrapeStatus) => void,
-  signal?: AbortSignal,
-  locateChrome: () => Promise<string | null> = findChrome,
-): Promise<Recipe> {
-  try {
-    const recipe = await readRecipe(url, onStatus, signal, locateChrome);
-    onStatus({ phase: 'done', message: isComplete(recipe) ? 'Recipe found!' : 'Found only part of a recipe.', recipe });
-    return recipe;
-  } catch (error) {
-    throwIfAborted(signal);
-    onStatus({ phase: 'error', message: errorText(error) });
-    throw error;
   }
 }

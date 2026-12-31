@@ -129,17 +129,7 @@ export function ingredientRows(recipe: Recipe): RecipeRow[] {
 }
 
 export function instructionRows(recipe: Recipe): RecipeRow[] {
-  const steps: Array<{ text: string; section?: string }> = [];
-  for (const step of recipe.recipeInstructions ?? []) {
-    if (typeof step === 'string') {
-      steps.push({ text: step });
-      continue;
-    }
-    for (const text of [step.text, ...(step.itemListElement ?? []).map((item) => item.text)]) {
-      if (text) steps.push({ text, section: step.section });
-    }
-  }
-  return withHeadings(steps);
+  return withHeadings((recipe.recipeInstructions ?? []).map((step) => (typeof step === 'string' ? { text: step } : step)));
 }
 
 /** Servings and yield. Servings are left out when the yield in words already says them. */

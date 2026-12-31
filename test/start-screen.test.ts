@@ -8,7 +8,7 @@ import chalk from 'chalk';
 import { render } from 'ink';
 import { createElement } from 'react';
 import { App, type AppProps } from '../src/app.js';
-import type { Recipe } from '../src/services/scraper.js';
+import { ScrapeError, type Recipe } from '../src/services/scraper.js';
 import { startFakeMcpServer } from './support/fake-mcp-server.js';
 
 const API_KEY = `parsely_mcp_v1_${'c'.repeat(16)}_${'d'.repeat(43)}`;
@@ -326,7 +326,7 @@ test('scrolling, changing the colors, cancelling, and trying again work from the
   await see(/Broil/);
 });
 
-const readNothing = async () => { throw new Error('This page has no recipe.'); };
+const readNothing = async () => { throw new ScrapeError('No recipe data was found on this page.', 'no-recipe'); };
 
 test('a page without a recipe says so, and does not ask a signed-in person to sign in', async (t) => {
   const { press, see, screen } = await startApp(t, {
@@ -336,7 +336,18 @@ test('a page without a recipe says so, and does not ask a signed-in person to si
   await see(/Signed in/);
   await press('https://restaurant.example.com/menu/soup', ENTER);
   await see(/Could not get this recipe[^]*standalone recipe[^]*one full recipe/);
-  assert.doesNotMatch(screen(), /Sign in|Chrome|OPENAI_API_KEY/);
+  assert.doesNotMatch(screen(), /Sign in|Chrome/);
+});
+
+test('a signed-out person without Chrome is told once what could help, in terms of this screen', async (t) => {
+  const { press, see, screen } = await startApp(t, {
+    signedIn: false,
+    props: { scrapeLocalUrl: async () => { throw new ScrapeError('No recipe data was found on this page.', 'no-recipe', { chromeMissing: true }); } },
+  });
+  await see(/Not signed in/);
+  await press('https://restaurant.example.com/menu/soup', ENTER);
+  await see(/No recipe data was found on this page\.[^]*Install Chrome[^]*ctrl\+l/);
+  assert.doesNotMatch(screen(), /parsely login|was not found on this computer/);
 });
 
 test('too many recipes at once shows what the server says, without tips', async (t) => {

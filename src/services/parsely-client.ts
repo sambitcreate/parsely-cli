@@ -12,7 +12,6 @@ const MCP_TIMEOUT_MS = 20_000;
 const PARSE_TIMEOUT_MS = 32_000;
 /** The longest wait that is not worth bothering anyone with. */
 const MAX_OWN_WAIT_SECONDS = 10;
-export const MAX_RECIPE_PAGE_SIZE = 20;
 const FOLDER_PAGE_SIZE = 100;
 
 export type McpConnectionAccess = 'identity-only' | 'cookbook-read' | 'cookbook-read-write';

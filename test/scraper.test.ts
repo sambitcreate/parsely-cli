@@ -13,7 +13,6 @@ import {
   containsBrowserChallenge,
   extractRecipeFromHtml,
   findChrome,
-  findRecipeJson,
   isBrowserSandboxError,
   scrapeRecipe,
   tidyRecipeText,
@@ -24,8 +23,13 @@ import {
   UnsafeRedirectError,
 } from '../src/utils/ssrf.js';
 
-test('findRecipeJson returns a direct Recipe object', () => {
-  const recipe = findRecipeJson([
+/** The recipe on a page with these blocks of recipe data. */
+const recipeInBlocks = (blocks: string[]) => extractRecipeFromHtml(
+  blocks.map((block) => `<script type="application/ld+json">${block}</script>`).join(''),
+);
+
+test('extractRecipeFromHtml returns a direct Recipe object', () => {
+  const recipe = recipeInBlocks([
     JSON.stringify({
       '@context': 'https://schema.org',
       '@type': 'Recipe',
@@ -36,8 +40,8 @@ test('findRecipeJson returns a direct Recipe object', () => {
   assert.equal(recipe?.name, 'Simple Soup');
 });
 
-test('findRecipeJson finds a Recipe inside @graph', () => {
-  const recipe = findRecipeJson([
+test('extractRecipeFromHtml finds a Recipe inside @graph', () => {
+  const recipe = recipeInBlocks([
     JSON.stringify({
       '@context': 'https://schema.org',
       '@graph': [
@@ -50,8 +54,8 @@ test('findRecipeJson finds a Recipe inside @graph', () => {
   assert.equal(recipe?.name, 'Graph Pasta');
 });
 
-test('findRecipeJson ignores invalid JSON blocks', () => {
-  const recipe = findRecipeJson([
+test('extractRecipeFromHtml ignores invalid JSON blocks', () => {
+  const recipe = recipeInBlocks([
     '{"@type":"Recipe",',
     JSON.stringify({ '@type': 'Recipe', name: 'Valid Recipe' }),
   ]);
@@ -59,8 +63,8 @@ test('findRecipeJson ignores invalid JSON blocks', () => {
   assert.equal(recipe?.name, 'Valid Recipe');
 });
 
-test('findRecipeJson skips non-object JSON-LD nodes', () => {
-  const recipe = findRecipeJson([
+test('extractRecipeFromHtml skips non-object JSON-LD nodes', () => {
+  const recipe = recipeInBlocks([
     'null',
     JSON.stringify(['breadcrumb', null, { '@type': 'Recipe', name: 'Object Recipe' }]),
   ]);
@@ -68,8 +72,8 @@ test('findRecipeJson skips non-object JSON-LD nodes', () => {
   assert.equal(recipe?.name, 'Object Recipe');
 });
 
-test('findRecipeJson recognizes schema.org URL recipe types', () => {
-  const recipe = findRecipeJson([
+test('extractRecipeFromHtml recognizes schema.org URL recipe types', () => {
+  const recipe = recipeInBlocks([
     JSON.stringify({
       '@context': 'https://schema.org',
       '@type': ['https://schema.org/Recipe', 'CreativeWork'],
@@ -80,8 +84,8 @@ test('findRecipeJson recognizes schema.org URL recipe types', () => {
   assert.equal(recipe?.name, 'Schema URL Soup');
 });
 
-test('findRecipeJson tolerates non-object JSON-LD and nested recipe nodes', () => {
-  const recipe = findRecipeJson([
+test('extractRecipeFromHtml tolerates non-object JSON-LD and nested recipe nodes', () => {
+  const recipe = recipeInBlocks([
     JSON.stringify('not schema'),
     JSON.stringify({
       '@context': 'https://schema.org',
@@ -95,7 +99,7 @@ test('findRecipeJson tolerates non-object JSON-LD and nested recipe nodes', () =
   assert.equal(recipe?.name, 'Nested Noodles');
 });
 
-test('findRecipeJson picks a complete recipe, and the first of several', () => {
+test('extractRecipeFromHtml picks a complete recipe, and the first of several', () => {
   const teaser = { '@type': 'Recipe', name: 'Teaser', url: 'https://example.com/pie', image: 'https://example.com/pie.jpg' };
   const listOnly = { '@type': 'Recipe', name: 'List only', recipeIngredient: ['a', 'b', 'c', 'd', 'e'] };
   const full = {
@@ -105,12 +109,12 @@ test('findRecipeJson picks a complete recipe, and the first of several', () => {
     recipeInstructions: [{ '@type': 'HowToSection', itemListElement: [{ text: 'Chop.' }, { text: 'Fry.' }] }],
   };
   const short = { ...full, recipeInstructions: 'Chop and fry.' };
-  const pick = (...blocks: object[]) => findRecipeJson(blocks.map((block) => JSON.stringify(block)));
+  const pick = (...blocks: object[]) => recipeInBlocks(blocks.map((block) => JSON.stringify(block)));
 
   assert.equal(pick({ '@graph': [teaser, listOnly, full] })?.name, 'Full');
   assert.equal(pick(full, { ...full, name: 'Same size' })?.name, 'Full');
   assert.equal(pick(short, { ...full, name: 'Longer' })?.name, 'Full');
-  assert.deepEqual(pick(short, full), full);
+  assert.deepEqual(pick(short, full)?.recipeInstructions, ['Chop.', 'Fry.']);
   assert.equal(pick(teaser, { ...teaser, name: 'Other teaser' })?.name, 'Teaser');
 });
 
@@ -141,13 +145,13 @@ test('extractRecipeFromHtml picks the recipe named in the page titles over longe
   assert.equal(pick(title, block(main.name, 0), related)?.name, 'Egg and Bacon Naan Pizzas');
 });
 
-test('findRecipeJson stays fast with many recipe blocks', () => {
+test('extractRecipeFromHtml stays fast with many recipe blocks', () => {
   const recipes = [
     { '@type': 'Recipe', name: 'Soup', recipeIngredient: Array.from({ length: 20_000 }, () => 'salt'), recipeInstructions: 'Cook.' },
     ...Array.from({ length: 20_000 }, () => ({ '@type': 'Recipe' })),
   ];
   const started = performance.now();
-  assert.equal(findRecipeJson([JSON.stringify(recipes)])?.name, 'Soup');
+  assert.equal(recipeInBlocks([JSON.stringify(recipes)])?.name, 'Soup');
   assert.ok(performance.now() - started < 3_000);
 });
 
@@ -686,13 +690,11 @@ test('scrapeRecipe rejects non-http urls before scraping starts', async () => {
   const statuses: string[] = [];
 
   await assert.rejects(
-    scrapeRecipe('file:///etc/passwd', (status) => {
-      statuses.push(status.message);
-    }),
+    scrapeRecipe('file:///etc/passwd', (message) => statuses.push(message)),
     /Invalid URL/,
   );
 
-  assert.deepEqual(statuses, ['Invalid URL. Please enter a valid http or https recipe URL.']);
+  assert.deepEqual(statuses, []);
 });
 
 test('findChrome skips relative PUPPETEER_EXECUTABLE_PATH and CHROME_PATH entries', async () => {
@@ -755,13 +757,11 @@ test('scrapeRecipe rejects hostnames resolving to loopback before connecting', a
   const statuses: string[] = [];
 
   await assert.rejects(
-    scrapeRecipe('http://rebind.example.test/canary', (status) => {
-      statuses.push(status.phase);
-    }),
+    scrapeRecipe('http://rebind.example.test/canary', (message) => statuses.push(message)),
     /Blocked unsafe DNS resolution/,
   );
 
-  assert.deepEqual(statuses, ['error']);
+  assert.deepEqual(statuses, []);
 });
 
 test('safePublicFetchWithRedirects throws UnsafeRedirectError on 302 redirect to 127.0.0.1', async (t) => {

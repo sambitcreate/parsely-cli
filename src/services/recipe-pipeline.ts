@@ -4,13 +4,10 @@ import type { CredentialStoreOptions } from './credentials.js';
 import type { CloudParseResult, MultimodalParsePayload, ParselyClient } from './parsely-client.js';
 import { fromEphemeralRecipe, ingredientRows, instructionRows } from './recipe-format.js';
 import { recipePage } from './recipe-page.js';
+import { extractRecipeFromHtml, scrapeRecipe, ScrapeError, type Recipe, type ScrapeFailure } from './scraper.js';
 import {
-  extractRecipeFromHtml,
-  scrapeRecipe,
-  type Recipe,
-  type ScrapeStatus,
-} from './scraper.js';
-import { CliError, exitCodeForError, EXIT_CODES, inWords, ParselyApiError } from '../utils/errors.js';
+  CliError, exitCodeForError, EXIT_CODES, inWords, ParselyApiError, ReadingError, SIGN_IN_ADVICE,
+} from '../utils/errors.js';
 import {
   classifyRecipeInput,
   MAX_LOCAL_TEXT_BYTES,
@@ -28,7 +25,8 @@ interface AccountOptions {
 export interface ParsePipelineOptions extends AccountOptions {
   /** 'auto' saves when signed in, and only warns when that fails. `true` fails instead. */
   save?: boolean | 'auto';
-  onStatus?: (status: ScrapeStatus) => void;
+  /** What is being done, in words. */
+  onStatus?: (message: string) => void;
   /** Called once this computer has read the whole recipe, before it is saved. */
   onRecipe?: (recipe: Recipe) => void;
   /** Stops the reading. A save that has started goes on. */
@@ -53,29 +51,30 @@ export interface ParsePipelineResult {
 interface LocalReading {
   recipe?: Recipe;
   problem?: string;
+  error?: ScrapeError;
 }
 
 const NOT_SAVED = 'Parsely did not save this recipe.';
+/** Parsely would not get further than this computer. */
+const DEAD_LINKS: ScrapeFailure[] = ['missing', 'unreachable', 'unreadable'];
 
 function checkRecipe(recipe: Recipe | null | undefined): LocalReading {
   const ingredients = recipe ? ingredientRows(recipe).some(({ text }) => text.trim()) : false;
   const steps = recipe ? instructionRows(recipe).some(({ text }) => text.trim()) : false;
-  if (!recipe || (!ingredients && !steps)) return { problem: 'This page has no recipe.' };
+  if (!recipe || (!ingredients && !steps)) return { problem: 'No recipe data was found.' };
   if (ingredients && steps) return { recipe };
-  return { recipe, problem: `The recipe on this page has no ${ingredients ? 'steps' : 'ingredients'}.` };
+  return { recipe, problem: `The recipe has no ${ingredients ? 'steps' : 'ingredients'}.` };
 }
 
 async function readLink(url: string, options: ParsePipelineOptions): Promise<LocalReading> {
   try {
-    const recipe = await (options.scrapeLocalUrl ?? scrapeRecipe)(url, (status) => {
-      // Parsely can still go on where this computer stops.
-      if (status.phase !== 'done' && status.phase !== 'error') options.onStatus?.(status);
-    }, options.signal);
-    return checkRecipe(recipe && { ...recipe, originalUrl: url });
+    const recipe = await (options.scrapeLocalUrl ?? scrapeRecipe)(
+      url, (message) => options.onStatus?.(message), options.signal,
+    );
+    return checkRecipe({ ...recipe, originalUrl: url });
   } catch (error) {
-    if (options.signal?.aborted) throw error;
-    const message = error instanceof Error ? error.message.trim() : '';
-    return { problem: message ? message.replace(/[^.!?]$/, '$&.') : 'This computer could not read the page.' };
+    if (!(error instanceof ScrapeError) || error.reason === 'invalid-link' || error.reason === 'blocked') throw error;
+    return { problem: error.message, error };
   }
 }
 
@@ -135,20 +134,24 @@ async function readByParsely(
 }
 
 /** Neither side could read all of it. The reason that helps most comes first. */
-function combineErrors(problem: string, error: ParselyApiError): ParselyApiError {
-  const exitCode = exitCodeForError(error);
-  let message = error.message;
-  if (error.status === 422) message = `${error.message} This computer: ${problem}`;
-  else if (exitCode === EXIT_CODES.temporary || exitCode === EXIT_CODES.auth) {
-    message = `${problem} Parsely could not read it either: ${error.message}`;
+function combineErrors({ problem, error: localError }: LocalReading, error: ParselyApiError): Error {
+  const chromeMissing = localError?.chromeMissing;
+  if (error.status === 422) {
+    const message = problem ? `${error.message} This computer: ${problem}` : error.message;
+    return new ReadingError(message, { noRecipe: true, chromeMissing }, error);
   }
-  return new ParselyApiError(message, error.status, error.code, error.retryAfterSeconds);
+  const exitCode = exitCodeForError(error);
+  return problem && (exitCode === EXIT_CODES.temporary || exitCode === EXIT_CODES.auth)
+    ? new ReadingError(`${problem} Parsely could not read it either: ${error.message}`, { chromeMissing }, error)
+    : error;
 }
 
-async function readAndSave(
-  classified: ClassifiedRecipeInput,
-  options: ParsePipelineOptions,
+/** Reads a link, a file, or stdin: on this computer first, and with Parsely when that is not enough. */
+export async function resolveAndParseRecipe(
+  rawInput: string | undefined,
+  options: ParsePipelineOptions = {},
 ): Promise<ParsePipelineResult> {
+  const classified = classifyRecipeInput(rawInput, { cwd: options.cwd, stdinIsTTY: options.stdinIsTTY });
   const { onStatus, signal } = options;
   let save = options.save ?? false;
   const client = connect(options);
@@ -163,7 +166,7 @@ async function readAndSave(
   let folderId: string | undefined;
   let warning: string | undefined;
   if (client && save && options.folder) {
-    onStatus?.({ phase: 'cloud', message: `Resolving folder "${options.folder}"…` });
+    onStatus?.(`Resolving folder "${options.folder}"…`);
     try {
       folderId = await client.resolveFolderId(options.folder, signal);
     } catch (error) {
@@ -177,11 +180,12 @@ async function readAndSave(
 
   const url = classified.type === 'url' ? classified.url : undefined;
   const payload = classified.type === 'url' ? undefined : await readLocalInputPayload(classified, options.stdin);
-  const { recipe, problem } = payload ? readFileHere(payload) : await readLink(url!, options);
+  const reading = payload ? readFileHere(payload) : await readLink(url!, options);
+  const { recipe, problem } = reading;
   signal?.throwIfAborted();
 
   const onWait = (seconds: number) => {
-    onStatus?.({ phase: 'cloud', message: `Parsely is busy. Trying again in ${inWords(seconds)}…` });
+    onStatus?.(`Parsely is busy. Trying again in ${inWords(seconds)}…`);
   };
   const readHere = (localRecipe: Recipe, note: string | undefined): ParsePipelineResult => ({
     recipe: localRecipe, classified, saved: false, isPrivate: Boolean(payload), warning: note,
@@ -199,7 +203,7 @@ async function readAndSave(
   if (recipe && !problem) {
     options.onRecipe?.(recipe);
     if (!client || !save) return readHere(recipe, warning);
-    onStatus?.({ phase: 'cloud', message: 'Saving to your Parsely cookbook…' });
+    onStatus?.('Saving to your Parsely cookbook…');
     try {
       return fromParsely(await upload(client, recipe, url, { folderId, onWait }));
     } catch (error) {
@@ -209,9 +213,13 @@ async function readAndSave(
   }
 
   if (!client) {
-    const signedOut = `${problem} Sign in with \`parsely login\`, and Parsely can read more pages.`;
-    if (recipe) return readHere(recipe, signedOut);
-    if (url) throw new CliError(signedOut, EXIT_CODES.error);
+    if (recipe) return readHere(recipe, `${problem} ${SIGN_IN_ADVICE}`);
+    if (reading.error) {
+      const { message, reason, chromeMissing } = reading.error;
+      throw new ReadingError(
+        message, { noRecipe: reason === 'no-recipe', chromeMissing, signedOut: !DEAD_LINKS.includes(reason) }, reading.error,
+      );
+    }
     throw new CliError(
       'Local file, image, PDF, and stdin parsing requires a Parsely account. Run `parsely login` or set PARSELY_API_KEY.',
       EXIT_CODES.auth,
@@ -224,10 +232,7 @@ async function readAndSave(
     throw new Error(tooLarge);
   }
 
-  onStatus?.({
-    phase: 'cloud',
-    message: payload ? `Parsely is reading ${payload.filename ?? payload.kind}…` : 'Parsely is reading the page…',
-  });
+  onStatus?.(payload ? `Parsely is reading ${payload.filename ?? payload.kind}…` : 'Parsely is reading the page…');
   let result: CloudParseResult;
   try {
     result = await readByParsely((saveIt) => {
@@ -235,24 +240,13 @@ async function readAndSave(
       return payload ? client.parseMultimodal(payload, parseOptions) : client.parseUrl(url!, parseOptions);
     }, save);
   } catch (error) {
-    if (signal?.aborted || !problem || !(error instanceof ParselyApiError) || isOnlyAboutSaving(error)) throw error;
+    if (signal?.aborted || !(error instanceof ParselyApiError) || isOnlyAboutSaving(error)) throw error;
     if (recipe && save !== true && exitCodeForError(error) === EXIT_CODES.temporary) {
       return readHere(recipe, `${problem} Parsely could not read the rest: ${error.message}`);
     }
-    throw combineErrors(problem, error);
+    throw combineErrors(reading, error);
   }
   return fromParsely(save === true ? requireSaved(result) : result);
-}
-
-/** Reads a link, a file, or stdin: on this computer first, and with Parsely when that is not enough. */
-export async function resolveAndParseRecipe(
-  rawInput: string | undefined,
-  options: ParsePipelineOptions = {},
-): Promise<ParsePipelineResult> {
-  const classified = classifyRecipeInput(rawInput, { cwd: options.cwd, stdinIsTTY: options.stdinIsTTY });
-  const result = await readAndSave(classified, options);
-  options.onStatus?.({ phase: 'done', message: 'Recipe ready!', recipe: result.recipe });
-  return result;
 }
 
 /** Saves the recipe on screen as it is. */

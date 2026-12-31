@@ -5,8 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { Readable } from 'node:stream';
 import { resolveAndParseRecipe, saveDisplayedRecipe, type ParsePipelineOptions } from '../src/services/recipe-pipeline.js';
-import type { Recipe } from '../src/services/scraper.js';
-import { exitCodeForError } from '../src/utils/errors.js';
+import { ScrapeError, type Recipe } from '../src/services/scraper.js';
+import { exitCodeForError, ReadingError } from '../src/utils/errors.js';
 import { startFakeMcpServer } from './support/fake-mcp-server.js';
 
 const API_KEY = `parsely_mcp_v1_${'c'.repeat(16)}_${'d'.repeat(43)}`;
@@ -24,7 +24,8 @@ const pie: Recipe = {
   ingredientRowSections: [undefined, 'Crust', 'Filling', undefined],
   recipeInstructions: [
     'Heat the oven.\nWait.',
-    { section: 'Crust', itemListElement: [{ text: 'Mix.' }, { text: 'Roll.' }] },
+    { text: 'Mix.', section: 'Crust' },
+    { text: 'Roll.', section: 'Crust' },
     'Bake.',
   ],
   imageUrl: 'https://kitchen.example.com/pie.jpg',
@@ -35,6 +36,8 @@ const pie: Recipe = {
   source: 'browser',
 };
 const noSteps: Recipe = { ...pie, recipeInstructions: [] };
+const nothing = new ScrapeError('No recipe data was found on this page.', 'no-recipe');
+const missing = new ScrapeError('This page does not exist (HTTP 404). Check the link.', 'missing');
 
 const page = (data: object) => `<html><script type="application/ld+json">${JSON.stringify({ '@type': 'Recipe', ...data })}</script></html>`;
 const soup = { name: 'Leek soup', recipeIngredient: ['1 leek'], recipeInstructions: [{ '@type': 'HowToStep', text: 'Simmer.' }] };
@@ -145,7 +148,7 @@ test('a complete recipe read here is not sent anywhere when it is not to be save
 });
 
 test('when this computer cannot read all of it, Parsely reads the link and saves it', async (t) => {
-  for (const here of [noSteps, { ...pie, recipeIngredient: [' '] }, new Error('This page has no recipe.')]) {
+  for (const here of [noSteps, { ...pie, recipeIngredient: [' '] }, nothing]) {
     const { server, read } = await setUp(t, { pages: { [LINK]: page(soup) } });
     const shown: Recipe[] = [];
     const result = await read(LINK, here, { save: 'auto', onRecipe: (recipe) => shown.push(recipe) });
@@ -168,17 +171,42 @@ test('Parsely reads a link without saving it when it is not to be saved', async 
 
 test('when nobody can read a link, one error gives both reasons and nothing is saved', async (t) => {
   const { server, read } = await setUp(t);
-  const nothing = await failure(read(LINK, new Error('The page was not found (404).'), { save: 'auto' }));
-  assert.match(nothing.message, /^Could not extract recipe details[^]*This computer: The page was not found \(404\)\.$/);
-  assert.equal(nothing.exitCode, 1);
+  const gone = await failure(read(LINK, missing, { save: 'auto' }));
+  assert.match(gone.message, /^Could not extract recipe details[^]*This computer: This page does not exist \(HTTP 404\)\. Check the link\.$/);
+  assert.equal(gone.exitCode, 1);
   const partial = await failure(read(LINK, noSteps, { save: 'auto' }));
-  assert.match(partial.message, /^Could not extract[^]*This computer: The recipe on this page has no steps\.$/);
+  assert.match(partial.message, /^Could not extract[^]*This computer: The recipe has no steps\.$/);
   assert.equal(server.recipes.size, 0);
 
   const limited = await setUp(t, { allowance: 0 });
-  const later = await failure(limited.read(LINK, new Error('The page was not found (404).'), { save: 'auto' }));
-  assert.match(later.message, /^The page was not found \(404\)\. Parsely could not read it either: Parse limit reached\. Try again in 15 minutes\.$/);
+  const later = await failure(limited.read(LINK, nothing, { save: 'auto' }));
+  assert.match(later.message, /^No recipe data was found on this page\. Parsely could not read it either: Parse limit reached\. Try again in 15 minutes\.$/);
   assert.equal(later.exitCode, 6);
+});
+
+test('an address that must not be opened is not given to Parsely either', async (t) => {
+  const { server, read } = await setUp(t);
+  const refused = new ScrapeError('Blocked unsafe DNS resolution.', 'blocked');
+  assert.equal((await failure(read(LINK, refused, { save: 'auto' }))).message, refused.message);
+  assert.deepEqual(server.parses, []);
+});
+
+test('a missing Chrome is mentioned whenever it could have helped', async (t) => {
+  const withoutChrome = new ScrapeError(nothing.message, 'no-recipe', { chromeMissing: true });
+  for (const [options, wording] of [
+    [{ signedIn: false }, /^No recipe data was found on this page\. Chrome or Chromium was not found on this computer[^]*`parsely login`/],
+    [{}, /^Could not extract[^]*This computer: No recipe data was found on this page\. Chrome or Chromium was not found[^`]*$/],
+    [{ allowance: 0 }, /Try again in 15 minutes\. Chrome or Chromium was not found[^`]*$/],
+  ] as Array<[Parameters<typeof setUp>[1], RegExp]>) {
+    const { read } = await setUp(t, options);
+    await assert.rejects(read(LINK, withoutChrome, { save: 'auto' }), (error) => {
+      assert.ok(error instanceof ReadingError);
+      assert.match(error.message, wording);
+      assert.equal(error.chromeMissing, true);
+      assert.doesNotMatch(error.problem, /Chrome|login/);
+      return true;
+    });
+  }
 });
 
 test('a recipe with something missing is still shown when Parsely is only unavailable', async (t) => {
@@ -249,9 +277,13 @@ test('signed out, links are read here only', async (t) => {
   assert.equal(complete.saved, false);
   assert.equal(complete.warning, undefined);
   assert.match((await read(LINK, noSteps, { save: 'auto' })).warning!, /has no steps[^]*`parsely login`/);
-  const nothing = await failure(read(LINK, new Error('This page has no recipe.')));
-  assert.match(nothing.message, /^This page has no recipe\. Sign in with `parsely login`/);
-  assert.equal(nothing.exitCode, 1);
+  const none = await failure(read(LINK, nothing));
+  assert.match(none.message, /^No recipe data was found on this page\. Sign in with `parsely login`/);
+  assert.equal(none.exitCode, 1);
+  const slow = new ScrapeError('The page took too long to load. Try again later.', 'timeout', { tryLater: true });
+  assert.equal((await failure(read(LINK, slow))).exitCode, 6);
+  // An account does not help with a link that is wrong.
+  assert.equal((await failure(read(LINK, missing))).message, missing.message);
   const save = await failure(read(LINK, new Error('must not be read'), { save: true }));
   assert.match(save.message, /^Saving to your Parsely cookbook requires authentication/);
   assert.equal(save.exitCode, 3);
@@ -271,7 +303,7 @@ test('a short wait is waited out once, for reading and for saving', async (t) =>
   };
   const { server, read } = await setUp(t, busy);
   const waits: string[] = [];
-  const onStatus = ({ message }: { message: string }) => waits.push(message);
+  const onStatus = (message: string) => waits.push(message);
   assert.equal((await read(LINK, noSteps, { save: 'auto', onStatus })).saved, true);
   assert.ok(waits.some((message) => /Trying again in 1 second/.test(message)), waits.join('\n'));
   assert.equal((await read(LINK, pie, { save: true })).saved, true);
@@ -294,7 +326,7 @@ test('cancelling stops the wait', async (t) => {
   const started = Date.now();
   await assert.rejects(read(LINK, noSteps, {
     signal: controller.signal,
-    onStatus: ({ message }) => { if (/Trying again/.test(message)) setImmediate(() => controller.abort()); },
+    onStatus: (message) => { if (/Trying again/.test(message)) setImmediate(() => controller.abort()); },
   }));
   assert.ok(Date.now() - started < 3000);
   assert.equal(server.parses.length, 1);

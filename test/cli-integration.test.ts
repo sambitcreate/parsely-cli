@@ -12,7 +12,7 @@ import { runCliCommand } from '../src/cli-commands.js';
 import { ENTER_ALT_SCREEN } from '../src/cli-runtime.js';
 import { parseCliArgs } from '../src/utils/cli-args.js';
 import { exitCodeForError } from '../src/utils/errors.js';
-import type { Recipe } from '../src/services/scraper.js';
+import { ScrapeError, type Recipe } from '../src/services/scraper.js';
 
 const TEST_API_KEY = `parsely_mcp_v1_${'c'.repeat(16)}_${'d'.repeat(43)}`;
 
@@ -230,7 +230,7 @@ function createCaptureStream(): { stream: PassThrough; read: () => string } {
 
 /** This computer finds no recipe behind a link. */
 async function readNothing(): Promise<never> {
-  throw new Error('This page has no recipe.');
+  throw new ScrapeError('No recipe data was found on this page.', 'no-recipe');
 }
 
 test('end-to-end CLI flow: login, status, list, search, get, URL save, local multimodal save, stdin, logout', async () => {
@@ -377,7 +377,7 @@ test('end-to-end CLI flow: login, status, list, search, get, URL save, local mul
   }
 });
 
-test('unauthenticated public URL falls back to local scraper without requiring OPENAI_API_KEY', async () => {
+test('signed out, a link is read on this computer', async () => {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'parsely-unauth-'));
   try {
     const out = createCaptureStream();

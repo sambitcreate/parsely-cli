@@ -25,7 +25,7 @@ const noChrome = async () => null;
 
 async function read(locateChrome: () => Promise<string | null> = noChrome, signal?: AbortSignal) {
   const messages: string[] = [];
-  const recipe = await scrapeRecipe(PAGE, ({ phase, message }) => messages.push(`${phase}: ${message}`), signal, locateChrome);
+  const recipe = await scrapeRecipe(PAGE, (message) => messages.push(message), signal, locateChrome);
   return { recipe, messages };
 }
 
@@ -58,7 +58,7 @@ test('a page with a complete recipe is read from the download, without Chrome', 
 
   assert.equal(recipe.name, 'Soup');
   assert.equal(recipe.imageUrl, 'http://recipes.example.com/recipes/soup/soup.jpg');
-  assert.deepEqual(messages, ['browser: Downloading the page…', 'done: Recipe found!']);
+  assert.deepEqual(messages, ['Downloading the page…']);
   assert.deepEqual(paths, ['/soup', '/recipes/soup/']);
 });
 
@@ -83,9 +83,7 @@ test('only ingredients or only steps is still a recipe, but a name alone is not'
   await serveSite(t, (_request, response) => { response.end(page); });
 
   page = block({ ...SOUP, recipeInstructions: undefined });
-  const { recipe, messages } = await read();
-  assert.deepEqual(recipe.recipeIngredient, ['1 onion']);
-  assert.equal(messages.at(-1), 'done: Found only part of a recipe.');
+  assert.deepEqual((await read()).recipe.recipeIngredient, ['1 onion']);
   page = block({ ...SOUP, recipeIngredient: [] });
   assert.deepEqual((await read()).recipe.recipeInstructions, ['Boil.']);
   page = block({ '@type': 'Recipe', name: 'Bad Hombre', description: 'Tequila, lime' });
@@ -99,8 +97,8 @@ test('a failure says why, whether to try later, and whether Chrome could help', 
   });
 
   const cases: Array<[typeof answer, ScrapeFailure, RegExp, { exitCode?: number; chromeMissing?: boolean }]> = [
-    [{}, 'no-recipe', /No recipe data was found.*Chrome or Chromium was not found/, { chromeMissing: true }],
-    [{ status: 403 }, 'refused', /refused.*403.*Chrome or Chromium was not found/, { chromeMissing: true }],
+    [{}, 'no-recipe', /^No recipe data was found on this page\.$/, { chromeMissing: true }],
+    [{ status: 403 }, 'refused', /refused.*403/, { chromeMissing: true }],
     [{ status: 429 }, 'refused', /refused.*429/, { chromeMissing: true, exitCode: 6 }],
     [{ body: '<title>Checking your browser...</title>' }, 'refused', /checks for robots/, { chromeMissing: true }],
     [{ status: 404, body: block(SOUP) }, 'missing', /does not exist.*404/, {}],
@@ -225,7 +223,7 @@ test('Chrome reads what the download cannot', async (t) => {
   const late = await read(findChrome);
   assert.equal(late.recipe.name, 'Soup');
   assert.deepEqual(late.messages, [
-    'browser: Downloading the page…', 'browser: Opening the page in Chrome…', 'done: Recipe found!',
+    'Downloading the page…', 'Opening the page in Chrome…',
   ]);
 
   serve(() => ({ body: latePage("alert('Join us'); confirm('Really?');") }));

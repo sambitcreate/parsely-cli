@@ -171,7 +171,7 @@ test('recipe view shows sections above their own rows', () => {
   const recipe: Recipe = {
     ...baseRecipe,
     ingredientRowSections: [undefined, 'Sauce'],
-    recipeInstructions: ['Boil pasta.', { section: 'Sauce', itemListElement: [{ text: 'Simmer.' }] }],
+    recipeInstructions: ['Boil pasta.', { section: 'Sauce', text: 'Simmer.' }],
   };
   assert.match(pages({ recipe }, 54, 60)[0]!, /1 lb pasta[^]*Sauce[^]*tomatoes[^]*1 +Boil pasta\.[^]*Sauce[^]*2 +Simmer\./);
 });

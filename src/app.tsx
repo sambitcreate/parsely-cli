@@ -24,12 +24,12 @@ import {
   type ParsePipelineOptions,
   type ParsePipelineResult,
 } from './services/recipe-pipeline.js';
-import { findChrome, type Recipe, type ScrapeStatus } from './services/scraper.js';
+import type { Recipe } from './services/scraper.js';
 import {
   detectPreferredThemeMode, getColorDepth, resolveColor, resolveInitialThemeMode, toggleThemeMode, type ThemeMode,
 } from './theme.js';
 import type { AccountStatus } from './ui/parts.js';
-import { exitCodeForError, EXIT_CODES } from './utils/errors.js';
+import { exitCodeForError, EXIT_CODES, ReadingError } from './utils/errors.js';
 import { getUrlHost, sanitizeTerminalText } from './utils/helpers.js';
 import {
   isCtrlShortcut,
@@ -104,7 +104,7 @@ export function App({
   const [pastedKey, setPastedKey] = useState<string>();
   const [signInHost, setSignInHost] = useState('');
   const [recipe, setRecipe] = useState<Recipe | null>(initialRecipe ?? null);
-  const [scrapeStatus, setScrapeStatus] = useState<ScrapeStatus | null>(null);
+  const [scrapeStatus, setScrapeStatus] = useState('');
   const [error, setError] = useState('');
   const [errorTips, setErrorTips] = useState<readonly string[]>([]);
   const [currentUrl, setCurrentUrl] = useState(initialUrl ?? initialRecipe?.originalUrl ?? '');
@@ -200,17 +200,13 @@ export function App({
     setError('');
     setActionNotice(null);
     lastParseResult.current = null;
-    setScrapeStatus({ phase: 'browser', message: 'Starting\u2026' });
-    let readHere = false;
+    setScrapeStatus('Starting\u2026');
 
     try {
       const result = await resolveAndParseRecipe(input, {
         apiUrl,
         folder,
-        onStatus: (status) => {
-          if (status.phase === 'browser') readHere = true;
-          setScrapeStatus(status);
-        },
+        onStatus: setScrapeStatus,
         signal: controller.signal,
         scrapeLocalUrl,
       });
@@ -230,11 +226,9 @@ export function App({
         return;
       }
 
-      const hasChrome = !readHere || Boolean(await findChrome());
-      if (controller.signal.aborted) return;
       noteAuthError(err);
-      setErrorTips(readingTips(err, { readHere, signedIn: Boolean(loadCredentials()), hasChrome }));
-      setError(errorMessage(err, 'Failed to parse recipe'));
+      setErrorTips(readingTips(err));
+      setError(err instanceof ReadingError ? sanitizeTerminalText(err.problem) : errorMessage(err, 'Failed to parse recipe'));
       setPhase('error');
     } finally {
       if (activeScrapeController.current === controller) {
@@ -251,7 +245,7 @@ export function App({
     setPhase('scraping');
     setError('');
     setActionNotice(null);
-    setScrapeStatus(null);
+    setScrapeStatus('');
     lastParseResult.current = null;
 
     try {

@@ -18,6 +18,46 @@ export class CliError extends Error {
   }
 }
 
+export const SIGN_IN_ADVICE = 'Sign in with `parsely login`, and Parsely can read more pages.';
+
+interface ReadingHelp {
+  /** The page was seen, and holds no whole recipe. */
+  noRecipe?: boolean;
+  /** Chrome could have helped, but is not installed. */
+  chromeMissing?: boolean;
+  /** Parsely could have helped. */
+  signedOut?: boolean;
+}
+
+/**
+ * A link or a file that nobody could read. `problem` is only what went wrong, for the app,
+ * which has its own words for what can help. The message says both.
+ */
+export class ReadingError extends CliError {
+  readonly noRecipe: boolean;
+  readonly chromeMissing: boolean;
+  readonly signedOut: boolean;
+
+  constructor(
+    readonly problem: string,
+    { noRecipe = false, chromeMissing = false, signedOut = false }: ReadingHelp,
+    /** What this computer or Parsely said. */
+    readonly cause?: unknown,
+  ) {
+    super([
+      problem,
+      ...(chromeMissing
+        ? ['Chrome or Chromium was not found on this computer, and some pages can only be read with it.']
+        : []),
+      ...(signedOut ? [SIGN_IN_ADVICE] : []),
+    ].join(' '), exitCodeForError(cause));
+    this.name = 'ReadingError';
+    this.noRecipe = noRecipe;
+    this.chromeMissing = chromeMissing;
+    this.signedOut = signedOut;
+  }
+}
+
 export class ParselyApiError extends Error {
   constructor(
     message: string,
