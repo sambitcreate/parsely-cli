@@ -4,12 +4,13 @@ import { useScreenKeys } from '../hooks/useScreenKeys.js';
 import type { ThemeMode } from '../theme.js';
 import { Canvas } from '../ui/canvas.js';
 import type { Line } from '../ui/line-editor.js';
-import { drawField, drawHeader, drawKeys, themeHint } from '../ui/parts.js';
+import { drawField, drawHeader, drawKeys, themeHint, type AccountStatus } from '../ui/parts.js';
 import { sanitizeTerminalText } from '../utils/helpers.js';
-import { wrapText } from '../utils/text-layout.js';
+import { fitLines, wrapText } from '../utils/text-layout.js';
 import { Screen, ThemeModeContext } from './Screen.js';
 
 interface SignInView {
+  account: AccountStatus;
   title?: string;
   line: Line;
   /** What is going on. */
@@ -21,23 +22,29 @@ interface SignInView {
 
 export function drawSignIn(width: number, height: number, mode: ThemeMode, view: SignInView): Canvas {
   const canvas = new Canvas(width, height);
-  drawHeader(canvas, 'signed-out');
+  drawHeader(canvas, view.account);
   const panelWidth = Math.min(60, canvas.width - 4);
   const inner = panelWidth - 6;
-  const help = [
-    ...wrapText('Press enter to open the API keys page in your browser. Make a key with Full access, then paste it here.', inner),
-    ...wrapText(view.keysPage, inner),
-  ];
   const status = view.problem || view.status;
-  const statusLines = status ? wrapText(status, inner) : [];
-  const panelHeight = help.length + statusLines.length + 8;
+  const allStatusLines = status ? wrapText(status, inner) : [];
+  // The rows between the header and the shortcuts, which the lowest windows do not show.
+  const room = canvas.height - (canvas.height < 11 ? 2 : 4);
+  const address = wrapText(view.keysPage, inner);
+  const help = [
+    [...wrapText('Press enter to open the API keys page in your browser. Make a key with Full access, then paste it here.', inner), ...address],
+    address,
+  ].find((lines) => lines.length + allStatusLines.length + 8 <= room) ?? [];
+  // The title, the field, and what is wrong with the key matter most.
+  const statusLines = help.length > 0 ? allStatusLines : fitLines(allStatusLines, Math.max(1, room - 5), inner);
+  const helpHeight = help.length > 0 ? help.length + 1 : 0;
+  const panelHeight = Math.min(Math.max(6, room), helpHeight + statusLines.length + (help.length > 0 ? 7 : 6));
   const x = Math.floor((canvas.width - panelWidth) / 2);
-  const y = Math.max(2, Math.floor((canvas.height - panelHeight) / 2) - 1);
+  const y = Math.max(2, Math.min(room + 2 - panelHeight, Math.floor((canvas.height - panelHeight) / 2) - 1));
 
   canvas.panel(x, y, panelWidth, panelHeight, 'panel');
   canvas.text(x + 3, y + 1, view.title ?? 'Sign in to your cookbook', { bold: true });
   help.forEach((line, index) => canvas.text(x + 3, y + 3 + index, line, { fg: 'muted' }));
-  const fieldY = y + 3 + help.length;
+  const fieldY = y + 2 + helpHeight;
   drawField(canvas, {
     x: x + 2, y: fieldY, width: panelWidth - 4, line: view.line, placeholder: 'Your Parsely key', masked: true, button: '\u2192',
   });
@@ -51,6 +58,7 @@ export function drawSignIn(width: number, height: number, mode: ThemeMode, view:
 }
 
 export interface SignInScreenProps {
+  account: AccountStatus;
   width: number;
   height: number;
   title?: string;
@@ -63,7 +71,7 @@ export interface SignInScreenProps {
   onBack: () => void;
 }
 
-export function SignInScreen({ width, height, title, initialKey, keysPage, openPage, onSignIn, onBack }: SignInScreenProps) {
+export function SignInScreen({ account, width, height, title, initialKey, keysPage, openPage, onSignIn, onBack }: SignInScreenProps) {
   const mode = useContext(ThemeModeContext);
   const editor = useLineEditor(initialKey);
   const [status, setStatus] = useState('');
@@ -113,5 +121,5 @@ export function SignInScreen({ width, height, title, initialKey, keysPage, openP
     else if (busy.current !== 'checking') editor.edit(input, key);
   });
 
-  return <Screen canvas={drawSignIn(width, height, mode, { title, line: editor.line, status, problem, keysPage })} />;
+  return <Screen canvas={drawSignIn(width, height, mode, { account, title, line: editor.line, status, problem, keysPage })} />;
 }

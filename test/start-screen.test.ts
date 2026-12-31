@@ -63,9 +63,14 @@ test('a key pasted into the start screen signs in, and is neither shown nor sear
 });
 
 test('a rejected PARSELY_API_KEY is explained, because a saved key would not be used', async (t) => {
-  const { dir, press, see } = await startApp(t, { envKey: `parsely_mcp_v1_${'e'.repeat(16)}_${'f'.repeat(43)}` });
+  const { dir, press, see, screen } = await startApp(t, { envKey: `parsely_mcp_v1_${'e'.repeat(16)}_${'f'.repeat(43)}` });
   await see(/Not signed in[^]*Parsely rejected the key in PARSELY_API_KEY/);
-  await press(CTRL_L, API_KEY, ENTER);
+  // Another key would not help, so the app does not ask for one.
+  assert.doesNotMatch(screen(), /ctrl\+l/);
+  await press(CTRL_L);
+  await pause(30);
+  assert.doesNotMatch(screen(), /Sign in to your cookbook/);
+  await press(API_KEY, ENTER);
   await see(/PARSELY_API_KEY is set in your shell/);
   assert.deepEqual(fs.readdirSync(dir), []);
 });
@@ -141,7 +146,7 @@ test('a list that did not load can be asked for again, and does not spoil search
 
 test('a key that stops working while the app is open can be replaced', async (t) => {
   let status: number | undefined;
-  const { press, see } = await startApp(t, { before: async () => status });
+  const { press, see } = await startApp(t, { storedKey: true, before: async () => status });
   await see(/Miso salmon/);
   status = 401;
   await press(ENTER);

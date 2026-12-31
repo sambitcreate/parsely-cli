@@ -45,8 +45,10 @@ import {
 } from './utils/shortcuts.js';
 import { readingTips } from './utils/reading-tips.js';
 import { getRenderableHeight } from './utils/terminal.js';
+import { fitText } from './utils/text-layout.js';
 
 const RECENT_RECIPES = 20;
+const NOTICE_TITLE_WIDTH = 30;
 
 type AppPhase = 'idle' | 'sign-in' | 'scraping' | 'display' | 'error';
 
@@ -72,6 +74,10 @@ interface OpenRecipe {
 type SavedRecipe = Pick<ParsePipelineResult, 'recipeId' | 'folderId' | 'isPrivate'>;
 
 const READ_ONLY = 'Your key is read only, and saving needs Full access.';
+const CHANGE_ENV_KEY = 'Change or unset PARSELY_API_KEY, then start again.';
+
+/** This key is used instead of one that was saved here. */
+const hasEnvKey = () => Boolean(process.env['PARSELY_API_KEY']?.trim());
 
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error ? sanitizeTerminalText(error.message) : fallback;
@@ -90,7 +96,7 @@ function forScreen(message: string, advice: string): string {
   return message.replace(/ ?Run `parsely login[^`]*`[^.]*\./, advice && ` ${advice}`);
 }
 
-const SIGN_IN_FROM_ERROR = 'Press esc, then ctrl+l, to sign in.';
+const signInFromError = () => (hasEnvKey() ? CHANGE_ENV_KEY : 'Press esc, then ctrl+l, to sign in.');
 
 /** Why a recipe is not saved, without what to do about it. */
 function explainUnsaved(error: unknown): string {
@@ -209,8 +215,8 @@ export function App({
       // A rejected key is as good as none, so offer to sign in again.
       const rejected = isAuthError(err);
       if (rejected) setAccount('signed-out');
-      setCookbookProblem(rejected && process.env['PARSELY_API_KEY']?.trim()
-        ? 'Parsely rejected the key in PARSELY_API_KEY. Change or unset it, then start again.'
+      setCookbookProblem(rejected && hasEnvKey()
+        ? `Parsely rejected the key in PARSELY_API_KEY. ${CHANGE_ENV_KEY}`
         : forScreen(errorMessage(err, 'Could not load your cookbook.'), ''));
     }
   }, [apiUrl]);
@@ -282,7 +288,8 @@ export function App({
     noteAuthError(err);
     const needsKey = isAuthError(err);
     if (needsKey) setNeedsOtherKey(true);
-    return { tone: 'error', message: `${explainUnsaved(err)} Press s to ${needsKey ? 'sign in with another key' : 'try again'}.` };
+    const advice = !needsKey ? 'Press s to try again.' : hasEnvKey() ? CHANGE_ENV_KEY : 'Press s to sign in with another key.';
+    return { tone: 'error', message: `${explainUnsaved(err)} ${advice}` };
   }, [noteAuthError]);
 
   const followSave = useCallback((request: AbortController, { name }: Recipe, saving: Promise<SavedRecipe>) => {
@@ -302,9 +309,10 @@ export function App({
       // Without an answer it can be saved after all.
       if (mayBeSaved(err)) noteNewRecipe();
       updateOpen(request, () => ({ saving: false, notice }));
-      const message = explainUnsaved(err).replace(/^Not saved\./, `${title} was not saved.`).replace(/^This may/, `${title} may`);
-      if (currentRequest.current !== request) setStartNotice(message);
-      return { saved: false, message };
+      const describe = (recipeTitle: string) => explainUnsaved(err)
+        .replace(/^Not saved\./, () => `${recipeTitle} was not saved.`).replace(/^This may/, () => `${recipeTitle} may`);
+      if (currentRequest.current !== request) setStartNotice(describe(fitText(title, NOTICE_TITLE_WIDTH)));
+      return { saved: false, message: describe(title) };
     });
     onSave?.(outcome);
   }, [noteNewRecipe, onSave, unsavedNotice, updateOpen]);
@@ -368,7 +376,7 @@ export function App({
       const isLink = !looksLikeLocalFilePath(input) && !/^(?:file|data):/i.test(input);
       setErrorTips(isLink ? readingTips(err) : []);
       const message = err instanceof ReadingError ? sanitizeTerminalText(err.problem) : errorMessage(err, 'Failed to parse recipe');
-      setError(forScreen(message, SIGN_IN_FROM_ERROR));
+      setError(forScreen(message, signInFromError()));
       setPhase('error');
     }
   }, [apiUrl, followSave, noteAuthError, noteNewRecipe, save, scrapeLocalUrl, show, startRequest, unsavedNotice, updateOpen]);
@@ -398,7 +406,7 @@ export function App({
       setIsGone(gone);
       setError(gone
         ? 'This recipe is no longer in your cookbook.'
-        : forScreen(errorMessage(err, 'Could not open this recipe.'), SIGN_IN_FROM_ERROR));
+        : forScreen(errorMessage(err, 'Could not open this recipe.'), signInFromError()));
       setPhase('error');
     }
   }, [noteAuthError, show, startRequest]);
@@ -415,7 +423,8 @@ export function App({
     else followSave(request, recipe, saveDisplayedRecipe({ recipe, classified, sourceUrl: recipe.originalUrl }, { apiUrl }));
   }, [apiUrl, currentUrl, followSave, handleScrape]);
 
-  const needsSignIn = account === 'signed-out' || needsOtherKey;
+  const needsSignIn = (account === 'signed-out' || needsOtherKey) && !hasEnvKey();
+  const isUnsaved = Boolean(open && !open.recipe.saved && !open.saving);
   const handleSave = useCallback(() => {
     if (!open || open.saving) return;
     if (open.recipe.saved) tell('success', 'This recipe is already in your cookbook.');
@@ -424,7 +433,7 @@ export function App({
   }, [needsSignIn, open, openSignIn, saveOpenRecipe, tell]);
 
   const handleSignIn = useCallback(async (apiKey: string) => {
-    if (process.env['PARSELY_API_KEY']?.trim()) {
+    if (hasEnvKey()) {
       throw new Error('PARSELY_API_KEY is set in your shell and is used instead of a saved key. Unset it first.');
     }
     const request = new AbortController();
@@ -436,16 +445,18 @@ export function App({
       cookbookStale.current = true;
       setAccount('signed-in');
       setPhase('display');
-      if (readOnly) tell('error', `Not saved. ${READ_ONLY} Press s to sign in with another key.`);
+      if (!isUnsaved) {
+        if (readOnly) tell('error', `${READ_ONLY} Press ctrl+l to use another key.`);
+      } else if (readOnly) tell('error', `Not saved. ${READ_ONLY} Press s to sign in with another key.`);
       else saveOpenRecipe(open);
     } else {
       await loadCookbook();
       if (request.signal.aborted) return;
-      if (readOnly) setStartNotice(READ_ONLY);
+      if (readOnly) setStartNotice(`${READ_ONLY} Press ctrl+l to use another key.`);
       setPhase('idle');
     }
     setPastedKey(undefined);
-  }, [apiUrl, loadCookbook, open, saveOpenRecipe, tell]);
+  }, [apiUrl, isUnsaved, loadCookbook, open, saveOpenRecipe, tell]);
 
   /** Back to the recipe that asked to sign in, or to the start screen, which still holds what was typed. */
   const handleBack = useCallback(() => {
@@ -563,7 +574,8 @@ export function App({
         return (
           <SignInScreen
             {...size}
-            title={open ? 'Sign in to save this recipe' : undefined}
+            account={account}
+            title={isUnsaved ? 'Sign in to save this recipe' : undefined}
             initialKey={pastedKey}
             keysPage={keysPage}
             openPage={openPage}
@@ -608,6 +620,7 @@ export function App({
           <StartScreen
             {...size}
             account={account}
+            needsSignIn={needsSignIn}
             recent={recent}
             problem={cookbookProblem}
             notice={startNotice}

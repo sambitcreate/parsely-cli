@@ -107,6 +107,17 @@ test('a save that fails after going back is told on the start screen until Esc',
   assert.doesNotMatch(screen(), /was not saved/);
 });
 
+test('a long name does not hide what happened to a recipe that was left', async (t) => {
+  const { parse, finish } = slowSave([402, { error: 'Your cookbook is full. Upgrade to Parsely Pro to save more recipes.' }]);
+  const name = 'Grandmother\u2019s extraordinarily long and lovingly named slow braised beef short ribs with creamy polenta';
+  const { press, see } = await startApp(t, { parse, columns: 60, props: { initialUrl: LINK, scrapeLocalUrl: reads({ ...soup, name }) } });
+  await see(/Saving/);
+  await press(ESC);
+  await see(/Recent/);
+  finish();
+  await see(/Grandmother\u2019s extraordinarily\S*\u2026 was not saved\.[^]*to save more\s+recipes\.[^]*esc dismiss/);
+});
+
 test('without automatic saving a recipe is saved with s only', async (t) => {
   const { server, press, see } = await startApp(t, { props: { save: false, initialUrl: LINK, scrapeLocalUrl: reads(soup) } });
   await see(/\u25cb Not saved[^]*1 leek/);
@@ -151,14 +162,48 @@ test('a read-only key is explained at sign-in and when a save needs more', async
   const start = await startApp(t, { signedIn: false, access: 'cookbook-read' });
   await start.see(/Not signed in/);
   await start.press(CTRL_L, API_KEY, ENTER);
-  await start.see(/Recent[^]*read only, and saving needs Full access/);
+  await start.see(/Recent[^]*read only, and saving needs Full access\. Press\s+ctrl\+l to use another key\./);
+  await start.press(CTRL_L);
+  await start.see(/\u25cf Signed in[^]*Sign in to your cookbook/);
 });
 
 test('with a read-only key s asks for another key', async (t) => {
-  const { press, see } = await startApp(t, { access: 'cookbook-read', props: { initialUrl: LINK, scrapeLocalUrl: reads(soup) } });
+  const { press, see } = await startApp(t, {
+    storedKey: true, access: 'cookbook-read', props: { initialUrl: LINK, scrapeLocalUrl: reads(soup) },
+  });
   await see(/Not saved\. Your key is read only[^]*Press s to sign in\s+with another key/);
   await press('s');
   await see(/Sign in to save this recipe/);
+});
+
+test('with a read-only key from PARSELY_API_KEY, that variable is what to change', async (t) => {
+  const { press, see, screen } = await startApp(t, { access: 'cookbook-read', props: { initialUrl: LINK, scrapeLocalUrl: reads(soup) } });
+  await see(/Not saved\. Your key is read only[^]*Change or unset\s+PARSELY_API_KEY, then start again\./);
+  assert.doesNotMatch(screen(), /sign in/);
+  await press('s', CTRL_L);
+  await pause(50);
+  assert.doesNotMatch(screen(), /Sign in to/);
+});
+
+test('signing in with another key does not save a recipe from the cookbook again', async (t) => {
+  let refuse = true;
+  const { server, press, see } = await startApp(t, {
+    storedKey: true, props: { initialUrl: LINK, scrapeLocalUrl: reads(soup) },
+    parse: () => (refuse ? [403, { error: 'This API key is read-only. Create a read-write key to save recipes.' }] : undefined),
+  });
+  await see(/Not saved\. Your key is read only/);
+  refuse = false;
+  await press(ESC);
+  await see(/Recent[^]*Miso salmon/);
+  await press(ENTER);
+  await see(/Broil the salmon/);
+  await press(CTRL_L);
+  await see(/Sign in to your cookbook/);
+  await press(API_KEY, ENTER);
+  await see(/Saved to your cookbook[^]*Broil the salmon/);
+  await pause(50);
+  assert.equal(server.parses.length, 1);
+  assert.equal(server.recipes.size, 2);
 });
 
 test('the sign-in screen opens the page to make a key on', async (t) => {

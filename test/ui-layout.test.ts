@@ -70,9 +70,10 @@ test('every screen fills its rows exactly, whatever the size and the characters'
       const view = { account: 'signed-in', line: { before: 'カレー\u2665', after: '👨‍👩‍👧x' }, typed: readTyped('curry'), selected: 0, loading: false } as const;
       const screens: Canvas[] = [
         drawStart(width, height, 'light', { ...view, recipes }),
+        drawStart(width, height, 'light', { ...view, recipes, notice: notice.message }),
         drawStart(width, height, 'light', { ...view, recipes: [], account: 'signed-out', problem: notice.message }),
         drawStart(width, height, 'light', { ...view, recipes, typed: readTyped('https://example.com/a') }),
-        drawSignIn(width, height, 'dark', { line: view.line, problem: notice.message, keysPage: 'https://parsely.us/settings/api-keys' }),
+        drawSignIn(width, height, 'dark', { account: 'signed-out', line: view.line, problem: notice.message, keysPage: 'https://parsely.us/settings/api-keys' }),
         drawLoading(width, height, 'dark', { account: 'signed-in', title: `Opening ${awkward.name}`, detail: 'Reading' }),
         drawError(width, height, 'dark', { account: 'checking', message: notice.message, tips: ['Try again.'] }),
         drawRecipe(width, height, 'light', { recipe: awkward, notice }),
@@ -84,6 +85,35 @@ test('every screen fills its rows exactly, whatever the size and the characters'
       });
     }
   }
+});
+
+test('the key field and what is wrong with a key stay in view in low windows', () => {
+  const problem = 'Invalid Parsely API key format. Expected a key starting with "parsely_mcp_v1_".';
+  const line = { before: 'wrong', after: '' };
+  const draw = (width: number, height: number) => drawSignIn(width, height, 'light', {
+    account: 'signed-out', line, problem, keysPage: 'https://parsely.us/settings/api-keys',
+  }).toString();
+  for (const [width, height] of [[60, 14], [44, 16], [40, 12], [80, 11], [96, 24]] as const) {
+    const screen = draw(width, height);
+    assert.match(screen, /Sign in to your cookbook[^]*\u2022{5}[^]*Invalid Parsely API key\s+format/, `${width}x${height}`);
+    if (width > 40) assert.match(screen.replace(/\s+/g, ' '), /starting with "parsely_mcp_v1_"\.[^]*esc back/, `${width}x${height}`);
+  }
+  assert.match(draw(30, 8), /\u2022{5}[^]*Invalid Parsely/);
+  assert.match(draw(96, 24), /Make a key with Full access[^]*parsely\.us\/settings/);
+});
+
+test('what happened to a recipe that was left is told in full, in low windows too', () => {
+  const recipes = Array.from({ length: 9 }, (_, index) => summary(`Recipe ${index + 1}.`));
+  const notice = 'Grandmother\u2019s extraordinarily\u2026 was not saved. Your cookbook is full. Upgrade to Parsely Pro to save more recipes.';
+  for (const [width, height] of [[96, 26], [60, 20], [84, 16], [44, 24], [40, 12], [30, 11]] as const) {
+    const screen = start('', { recipes, notice }, width, height).replace(/\s+/g, ' ');
+    assert.match(screen, /was not saved\. Your cookbook/, `${width}x${height}`);
+    if (width >= 40) assert.match(screen, /to save more recipes\./, `${width}x${height}`);
+    if (height >= 20) assert.match(screen, /Recipe 1\./);
+  }
+  assert.match(start('', { recipes, notice }), /esc dismiss/);
+  assert.match(start('rec', { recipes, notice }), /esc clear/);
+  assert.doesNotMatch(start('', { recipes }), /dismiss/);
 });
 
 test('without background colors, the chosen recipe is marked and boxes leave no stray edges', () => {
@@ -161,7 +191,7 @@ test('a typed key is never shown', () => {
   assert.doesNotMatch(start(key), /parsely_mcp|aaa|bbb/);
   assert.match(start(key), /Sign in with this key/);
   const line = { before: key, after: '' };
-  assert.doesNotMatch(drawSignIn(96, 26, 'light', { line, keysPage: 'https://parsely.us/settings/api-keys' }).toString(), /parsely_mcp|aaa|bbb/);
+  assert.doesNotMatch(drawSignIn(96, 26, 'light', { account: 'signed-out', line, keysPage: 'https://parsely.us/settings/api-keys' }).toString(), /parsely_mcp|aaa|bbb/);
 });
 
 test('a long list and a long line scroll to keep the choice and the cursor in view', () => {

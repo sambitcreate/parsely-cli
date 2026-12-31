@@ -16,6 +16,7 @@ import { Screen, ThemeModeContext } from './Screen.js';
 
 const MAX_WIDTH = 60;
 const MAX_ROWS = 6;
+const MAX_NOTICE_LINES = 4;
 const SEARCH_DELAY_MS = 350;
 const MIN_SEARCH_LENGTH = 2;
 /** The most the server accepts. */
@@ -75,14 +76,17 @@ export interface StartView {
   note?: string;
   /** What happened to a recipe after it was left. */
   notice?: string;
+  /** False when a key made here would not be used. */
+  canSignIn?: boolean;
 }
 
-function drawRecipes(canvas: Canvas, x: number, y: number, width: number, view: StartView): void {
+/** `bottom` is the row below the last one that is free. */
+function drawRecipes(canvas: Canvas, x: number, y: number, bottom: number, width: number, view: StartView): void {
   const { recipes, selected, typed, note } = view;
   const wide = width === MAX_WIDTH;
   const inner = width - 6;
   const heading = typed.kind === 'search' ? 'In your cookbook' : 'Recent';
-  const room = Math.max(1, Math.min(MAX_ROWS, canvas.height - y - (view.notice ? 8 : 6) - (note ? 1 : 0)));
+  const room = Math.max(1, Math.min(MAX_ROWS, bottom - y - 3 - (note ? 1 : 0)));
 
   if (recipes.length === 0) {
     const message = view.problem
@@ -132,16 +136,23 @@ export function drawStart(width: number, height: number, mode: ThemeMode, view: 
   const signedOut = account === 'signed-out';
   drawHeader(canvas, account);
 
-  const tall = height >= 18;
+  const boxWidth = Math.min(MAX_WIDTH, canvas.width - 4);
+  const noticeLines = view.notice ? wrapText(view.notice, boxWidth) : [];
+  const noticeHeight = noticeLines.length > 0 ? Math.min(MAX_NOTICE_LINES, noticeLines.length) + 1 : 0;
+
+  const tall = height >= 18 + noticeHeight;
   if (tall) drawLogo(canvas, 3);
   let y = tall ? 7 : 2;
-  const boxWidth = Math.min(MAX_WIDTH, canvas.width - 4);
   const x = Math.floor((canvas.width - boxWidth) / 2);
   drawField(canvas, {
     x, y, width: boxWidth, line: view.line, button: '\u2192', masked: typed.kind === 'key',
     placeholder: signedOut ? 'Paste a recipe link' : boxWidth === MAX_WIDTH ? 'Paste a link, or search your cookbook' : 'Paste a link, or search',
   });
   y += 3;
+
+  // The lowest windows show no shortcuts, which leaves their rows.
+  const bottom = canvas.height - (canvas.height < 11 ? 0 : 3);
+  const listBottom = bottom - noticeHeight;
 
   let enter = '';
   let signInHidden = false;
@@ -153,7 +164,9 @@ export function drawStart(width: number, height: number, mode: ThemeMode, view: 
     canvas.panel(x, y, getWidth(text) + 8, 3, 'add');
     canvas.text(x + 4, y + 1, text, { fg: 'onAdd', bold: true });
     enter = action;
+    y += 3;
   } else if (signedOut) {
+    const button = view.canSignIn === false ? 0 : 1;
     const message = view.problem
       ?? (typed.kind === 'search' ? 'That is not a link. Sign in to search your cookbook.' : 'Sign in to see and search your cookbook here.');
     const panelWidth = Math.min(boxWidth, getWidth(message) + 6);
@@ -163,24 +176,29 @@ export function drawStart(width: number, height: number, mode: ThemeMode, view: 
       canvas.center(y, fitText('Get the ingredients, directions, and timing from a link.', boxWidth), { fg: 'muted' });
       y += 2;
     }
-    canvas.panel(panelX, y, panelWidth, lines.length + 4, 'panel');
+    canvas.panel(panelX, y, panelWidth, lines.length + 2 + 2 * button, 'panel');
     lines.forEach((line, index) => canvas.text(panelX + 3, y + 1 + index, line, { fg: view.problem ? 'error' : 'ink' }));
-    signInHidden = y + lines.length + 2 >= canvas.height - 2;
-    canvas.text(panelX + 3, y + lines.length + 2, ' ctrl+l sign in ', { fg: 'onAction', bg: 'action', bold: true });
-  } else {
-    drawRecipes(canvas, x, y, boxWidth, view);
+    if (button) {
+      signInHidden = y + lines.length + 2 >= canvas.height - 2;
+      canvas.text(panelX + 3, y + lines.length + 2, ' ctrl+l sign in ', { fg: 'onAction', bg: 'action', bold: true });
+    }
+    y += lines.length + 2 + 2 * button;
+  } else if (noticeHeight === 0 || listBottom - y >= 4) {
+    drawRecipes(canvas, x, y, listBottom, boxWidth, view);
+    y = listBottom;
     if (view.recipes.length > 0) enter = 'open';
     else if (view.canRetry) enter = 'try again';
   }
-  if (view.notice && canvas.height >= 14) {
-    canvas.center(canvas.height - 4, fitText(view.notice, canvas.width - 4), { fg: 'error', bold: true });
-  }
+  const shownNotice = fitLines(noticeLines, Math.max(0, Math.min(MAX_NOTICE_LINES, bottom - y)), boxWidth);
+  shownNotice.forEach((line, index) => {
+    canvas.center(bottom - shownNotice.length + index, line, { fg: 'error', bold: true });
+  });
 
   drawKeys(canvas, [
     ...(enter === 'open' ? [['\u2191\u2193', 'choose'] as KeyHint] : []),
     ...(enter ? [['enter', enter] as KeyHint] : []),
     ...(signInHidden ? [['ctrl+l', 'sign in'] as KeyHint] : []),
-    ...(typed.kind === 'nothing' ? [] : [['esc', 'clear'] as KeyHint]),
+    ...(typed.kind !== 'nothing' ? [['esc', 'clear'] as KeyHint] : view.notice ? [['esc', 'dismiss'] as KeyHint] : []),
     ['ctrl+c', 'exit'],
     ...themeHint(mode),
   ]);
@@ -197,6 +215,8 @@ export interface StartScreenProps {
   width: number;
   height: number;
   account: AccountStatus;
+  /** Whether signing in, perhaps with another key, helps. */
+  needsSignIn: boolean;
   /** The newest recipes, or null while they load. */
   recent: CookbookRecipeSummary[] | null;
   problem?: string;
@@ -224,7 +244,7 @@ interface Answer {
 }
 
 export function StartScreen({
-  width, height, account, recent, problem, notice, initialInput, onInput, searched, search,
+  width, height, account, needsSignIn, recent, problem, notice, initialInput, onInput, searched, search,
   onGetRecipe, onOpenRecipe, onRetry, onSignIn, onDismissNotice,
 }: StartScreenProps) {
   const mode = useContext(ThemeModeContext);
@@ -285,7 +305,7 @@ export function StartScreen({
 
   useScreenKeys((input, key) => {
     if (isCtrlShortcut(input, key, 'l')) {
-      if (account === 'signed-out') onSignIn();
+      if (needsSignIn) onSignIn();
       return;
     }
     if (key.escape) {
@@ -333,6 +353,7 @@ export function StartScreen({
         canRetry,
         note: answer?.failed ? 'Only recent recipes. The search failed.' : undefined,
         notice,
+        canSignIn: needsSignIn,
       })}
     />
   );
