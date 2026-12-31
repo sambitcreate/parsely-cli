@@ -120,6 +120,8 @@ export async function startFakeMcpServer(options: {
   without?: ToolName[];
   /** Runs before each answer. It can wait, or return an HTTP status to fail with. */
   before?: (tool: string) => Promise<number | void>;
+  /** Answers a request to read a link. */
+  parse?: (url: string) => [status: number, body: object];
 }) {
   const access = options.access ?? 'cookbook-read-write';
   const recipes = new Map<string, StoredRecipe>();
@@ -329,7 +331,9 @@ export async function startFakeMcpServer(options: {
       res.end(JSON.stringify(body));
     };
     if (req.headers.authorization !== `Bearer ${options.apiKey}`) return send(401, { error: 'invalid_token' });
-    const { id: rpcId, method, params } = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const request = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (req.url === '/api/parse' && options.parse) return send(...options.parse(request.url));
+    const { id: rpcId, method, params } = request;
     if (req.url !== '/mcp' || method !== 'tools/call') return send(404, { error: 'not_found' });
     const failure = await options.before?.(params.name);
     if (failure) return send(failure, { error: failure === 401 ? 'invalid_token' : 'service_unavailable' });

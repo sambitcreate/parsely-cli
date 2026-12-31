@@ -15,10 +15,11 @@ const API_KEY = `parsely_mcp_v1_${'c'.repeat(16)}_${'d'.repeat(43)}`;
 const [UP, DOWN, ENTER, ESC, CTRL_L, CTRL_C] = ['\u001B[A', '\u001B[B', '\r', '\u001B', '\u000C', '\u0003'];
 
 /** The app on a pretend terminal, against an in-memory cookbook. */
-async function startApp(t: TestContext, { signedIn = true, envKey, before: beforeAnswer, props = {} }: {
+async function startApp(t: TestContext, { signedIn = true, envKey, before: beforeAnswer, parse, props = {} }: {
   signedIn?: boolean; envKey?: string; before?: (tool: string) => Promise<number | void>; props?: AppProps;
+  parse?: (url: string) => [status: number, body: object];
 } = {}) {
-  const server = await startFakeMcpServer({ apiKey: API_KEY, before: beforeAnswer });
+  const server = await startFakeMcpServer({ apiKey: API_KEY, before: beforeAnswer, parse });
   server.addRecipe({ title: 'Banana bread', ingredients: ['3 bananas'] });
   server.addRecipe({ title: 'Miso salmon', ingredients: ['1 tbsp miso', '2 cloves garlic'], instructions: ['Broil the salmon.', ...Array.from({ length: 40 }, (_, index) => `Rest ${index}.`)] });
 
@@ -323,4 +324,24 @@ test('scrolling, changing the colors, cancelling, and trying again work from the
   status = undefined;
   await press(ENTER);
   await see(/Broil/);
+});
+
+test('a page without a recipe says so, and does not ask a signed-in person to sign in', async (t) => {
+  const { press, see, screen } = await startApp(t, {
+    parse: () => [422, { error: 'This page does not appear to be a standalone recipe.' }],
+  });
+  await see(/Signed in/);
+  await press('https://restaurant.example.com/menu/soup', ENTER);
+  await see(/Could not get this recipe[^]*standalone recipe[^]*one full recipe/);
+  assert.doesNotMatch(screen(), /Sign in|Chrome|OPENAI_API_KEY/);
+});
+
+test('too many recipes at once shows only what the server says', async (t) => {
+  const { press, see, screen } = await startApp(t, {
+    parse: () => [429, { error: 'Too many recipes. Try again in 10 minutes.' }],
+  });
+  await see(/Signed in/);
+  await press('https://kitchen.example.com/soup', ENTER);
+  await see(/Try again in 10 minutes/);
+  assert.doesNotMatch(screen(), /\u2022/);
 });

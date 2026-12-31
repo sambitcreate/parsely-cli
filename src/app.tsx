@@ -23,7 +23,7 @@ import {
   saveDisplayedRecipe,
   type ParsePipelineResult,
 } from './services/recipe-pipeline.js';
-import type { Recipe, ScrapeStatus } from './services/scraper.js';
+import { findChrome, type Recipe, type ScrapeStatus } from './services/scraper.js';
 import {
   detectPreferredThemeMode, getColorDepth, resolveColor, resolveInitialThemeMode, toggleThemeMode, type ThemeMode,
 } from './theme.js';
@@ -38,15 +38,10 @@ import {
   isDisplaySaveShortcut,
   isThemeToggleShortcut,
 } from './utils/shortcuts.js';
+import { readingTips } from './utils/reading-tips.js';
 import { getRenderableHeight } from './utils/terminal.js';
 
 const RECENT_RECIPES = 20;
-
-const WEB_PAGE_TIPS = [
-  'Check that the link opens one recipe, not a list of them.',
-  'Install Chrome or Chromium to read more pages on this computer.',
-  'Sign in, or set OPENAI_API_KEY, for pages without recipe data.',
-];
 
 type AppPhase = 'idle' | 'sign-in' | 'scraping' | 'display' | 'error';
 
@@ -109,6 +104,7 @@ export function App({
   const [recipe, setRecipe] = useState<Recipe | null>(initialRecipe ?? null);
   const [scrapeStatus, setScrapeStatus] = useState<ScrapeStatus | null>(null);
   const [error, setError] = useState('');
+  const [errorTips, setErrorTips] = useState<readonly string[]>([]);
   const [currentUrl, setCurrentUrl] = useState(initialUrl ?? initialRecipe?.originalUrl ?? '');
   const [actionNotice, setActionNotice] = useState<RecipeNotice | null>(null);
   const [opening, setOpening] = useState<CookbookRecipeSummary | null>(null);
@@ -200,12 +196,14 @@ export function App({
     setActionNotice(null);
     lastParseResult.current = null;
     setScrapeStatus({ phase: 'browser', message: 'Starting\u2026' });
+    let readHere = false;
 
     try {
       const result = await resolveAndParseRecipe(input, {
         apiUrl,
         folder,
         onStatus: (status) => {
+          if (status.phase === 'browser') readHere = true;
           setScrapeStatus(status);
         },
         signal: controller.signal,
@@ -226,7 +224,10 @@ export function App({
         return;
       }
 
+      const hasChrome = !readHere || Boolean(await findChrome());
+      if (controller.signal.aborted) return;
       noteAuthError(err);
+      setErrorTips(readingTips(err, { readHere, signedIn: Boolean(loadCredentials()), hasChrome }));
       setError(errorMessage(err, 'Failed to parse recipe'));
       setPhase('error');
     } finally {
@@ -465,7 +466,7 @@ export function App({
             {...size}
             account={account}
             message={error}
-            tips={!opening && /^(?:https?:|[^/~.\\][^\\]*$)/i.test(currentUrl) ? WEB_PAGE_TIPS : []}
+            tips={opening ? [] : errorTips}
             onRetry={() => void (opening ? handleOpen(opening) : handleScrape(currentUrl))}
             onBack={handleBack}
           />
