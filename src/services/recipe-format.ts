@@ -58,6 +58,7 @@ export function fromEphemeralRecipe(
     tags: payload.tags ?? undefined,
     rating: payload.rating ?? undefined,
     reviewCount: payload.reviewCount ?? undefined,
+    notes: payload.notes ?? undefined,
     yieldText: payload.yieldText ?? undefined,
     yieldQuantity: payload.yieldQuantity ?? undefined,
     yieldUnit: payload.yieldUnit ?? undefined,

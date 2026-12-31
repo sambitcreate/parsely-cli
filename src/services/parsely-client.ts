@@ -47,6 +47,7 @@ export interface EphemeralRecipePayload {
   tags?: string[] | null;
   rating?: number | null;
   reviewCount?: number | null;
+  notes?: string | null;
   yieldText?: string | null;
   yieldQuantity?: number | null;
   yieldUnit?: string | null;

@@ -499,6 +499,7 @@ test('the tags, rating, notes and serving size of a page are saved with the reci
 
   assert.deepEqual(server.recipes.get(recipeId!)?.tags, ['leek', 'Winter', 'Soup', 'French']);
   assert.equal(server.recipes.get(recipeId!)?.notes, 'Freezes well.\n1. Wash the leek.\n2. Dry it.');
+  assert.equal(recipe.notes, server.recipes.get(recipeId!)?.notes, 'what is printed is what was saved');
   assert.equal(recipe.rating, 4.6);
   assert.equal(recipe.nutrition?.servingSize, '1 bowl');
 });
