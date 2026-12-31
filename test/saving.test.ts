@@ -74,6 +74,21 @@ test('a failed save gives the reason, and s tries again', async (t) => {
   assert.equal([...server.recipes.values()].filter(({ title }) => title === 'Soup').length, 1);
 });
 
+test('a save without a clear answer is looked up in the cookbook', async (t) => {
+  const { server, press, see } = await startApp(t, {
+    props: { scrapeLocalUrl: reads(soup) },
+    parse: () => {
+      server.addRecipe({ title: 'Soup' });
+      return [200, []];
+    },
+  });
+  await see(/Miso salmon/);
+  await press(LINK, ENTER);
+  await see(/This may not be saved\.[^]*Press s to try again\./);
+  await press(ESC);
+  await see(/Recent[^]*Soup[^]*Miso salmon/);
+});
+
 test('a save that fails after going back is told on the start screen until Esc', async (t) => {
   const { parse, finish } = slowSave([500, { error: 'internal' }]);
   const { press, see, screen } = await startApp(t, { parse, props: { initialUrl: LINK, scrapeLocalUrl: reads(soup) } });
