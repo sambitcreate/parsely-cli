@@ -186,7 +186,7 @@ In a terminal, `parsely` alone, a link, a file and `parsely get <id>` open the a
   - the recipe and its link, when you save;
   - the link, or the content and name of the file, when this computer finds no complete recipe, also with `--no-save`;
   - your searches and changes to the cookbook.
-- **Nobody else** gets anything. There are no analytics in this program.
+- **Nobody else** gets anything from this program, and it has no analytics. A page that opens in Chrome can load parts from other sites, as in any browser.
 
 Your key is kept in the macOS keychain, or on Linux in the system keyring if `secret-tool` is installed. Otherwise it is in `~/.config/parsely/credentials.json`, which only you can read. It is only sent to the server it was made for. `parsely logout` removes it from this computer.
 
