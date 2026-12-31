@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
 import { GUIDE } from '../src/guide.js';
 import { COMMANDS, helpText } from '../src/help.js';
 import { parseCliArgs, shouldBypassInteractiveTui } from '../src/utils/cli-args.js';
@@ -210,7 +211,7 @@ test('a file name that ends in .json means JSON, unless Markdown is asked for', 
   assert.equal(json('-o', 'soup.md'), false);
 });
 
-test('an example or a command in the help and the guide is one that the parser accepts', () => {
+test('an example or a command in the help, the guide and the README is one that the parser accepts', () => {
   const commandsIn = (text: string) => text.split('\n')
     .filter((line) => /^  (parsely|cat) /.test(line))
     .flatMap((line) => line.split(' | '))
@@ -221,7 +222,10 @@ test('an example or a command in the help and the guide is one that the parser a
   const guide = commandsIn(GUIDE);
   assert.ok(guide.length > 15);
   const examples = Object.keys(COMMANDS).flatMap((name) => commandsIn(helpText(name).split(/Examples?:\n/)[1]!));
-  for (const line of [...guide, ...examples]) {
+  const readme = [...readFileSync(new URL('../README.md', import.meta.url), 'utf8').matchAll(/^```(?:bash|console)\n([\s\S]*?)^```$/gm)]
+    .flatMap(([, block]) => commandsIn(block!.replace(/^(?:\$ )?/gm, '  ').replaceAll(' 2>/dev/null', '')));
+  assert.ok(readme.length > 10);
+  for (const line of [...guide, ...examples, ...readme]) {
     assert.doesNotThrow(() => parseCliArgs(words(line)), line);
   }
 
