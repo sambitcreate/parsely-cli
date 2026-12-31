@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ANSI_256, resolveColor, toAnsi256, resolveInitialThemeMode, toggleThemeMode, type Role } from '../src/theme.js';
+import { ANSI_256, getColorDepth, resolveColor, toAnsi256, resolveInitialThemeMode, toggleThemeMode, type Role } from '../src/theme.js';
 
 test('resolveInitialThemeMode honors explicit theme overrides', () => {
   assert.equal(resolveInitialThemeMode({ PARSELY_THEME: 'dark' } as NodeJS.ProcessEnv), 'dark');
@@ -58,4 +58,12 @@ test('toAnsi256 picks the closest of the 256 colors', () => {
   assert.equal(toAnsi256('#d7ffd7'), 194);
   assert.equal(toAnsi256('#ffffff'), 231);
   assert.equal(toAnsi256('#121212'), 233);
+});
+
+test('with NO_COLOR no part of the screen has a color', () => {
+  const depth = getColorDepth(3, { NO_COLOR: '1' });
+  for (const role of ['canvas', 'panel', 'field', 'action', 'add', 'ink', 'muted', 'accent', 'error', 'heart', 'logo'] as const) {
+    assert.equal(resolveColor(role, 0.5, 'dark', depth), undefined, role);
+  }
+  assert.equal(getColorDepth(3, { NO_COLOR: '' }), 'fade');
 });

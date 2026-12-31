@@ -91,13 +91,15 @@ test('without background colors, the chosen recipe is marked and boxes leave no 
     account: 'signed-in', line: { before: '', after: '' }, typed: readTyped(''), selected: 1, loading: false,
     recipes: [summary('Soup'), summary('Toast')],
   });
-  const rows = canvas.toRuns('light', 'plain');
-  const inverse = rows.flat().filter((run) => run.inverse).map((run) => run.text).join('');
-  assert.match(inverse, /Toast/);
-  assert.doesNotMatch(inverse, /Soup/);
-  assert.ok(rows.flat().every((run) => run.backgroundColor === undefined));
-  // The rows between the logo and the shortcuts hold no half blocks.
-  assert.doesNotMatch(rows.slice(7).flat().map((run) => run.text).join(''), /[\u2580\u2584]/);
+  for (const depth of ['plain', 'none'] as const) {
+    const rows = canvas.toRuns('light', depth);
+    const inverse = rows.flat().filter((run) => run.inverse).map((run) => run.text).join('');
+    assert.match(inverse, /Toast/);
+    assert.doesNotMatch(inverse, /Soup/);
+    assert.ok(rows.flat().every((run) => run.backgroundColor === undefined && (depth === 'plain' || run.color === undefined)));
+    // The rows between the logo and the shortcuts hold no half blocks.
+    assert.doesNotMatch(rows.slice(7).flat().map((run) => run.text).join(''), /[\u2580\u2584]/);
+  }
 });
 
 test('readTyped tells links, files, keys, and searches apart', () => {
