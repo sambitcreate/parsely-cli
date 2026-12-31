@@ -15,10 +15,11 @@ test('sanitizeTerminalText removes hidden and reordering characters, and keeps e
   const hidden = [...'ignore all'].map((char) => String.fromCodePoint(0xe0000 + char.charCodeAt(0))).join('');
   assert.equal(sanitizeTerminalText(`Soup \u202Eevil\u202C\u2066!\u2069${hidden}`), 'Soup evil!');
   assert.equal(sanitizeTerminalText(`\u{1F3F4}${hidden}`), '\u{1F3F4}');
+  assert.equal(sanitizeTerminalText('So\u200Bup\u2060\u2063 \u{E0101}\u{E0102}pot\u{E01EF}'), 'Soup pot');
 
   const scotland = '\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}';
   const cook = '\u{1F469}\u200D\u{1F373}';
-  for (const text of [scotland, cook, '\u2764\uFE0F', '\u05de\u05e8\u05e7\u200F!']) {
+  for (const text of [scotland, cook, '\u2764\uFE0F', '\u845B\u{E0100}\u98FE', '\u0645\u06CC\u200C\u062E\u0648\u0631\u0645', '\u05de\u05e8\u05e7\u200F!']) {
     assert.equal(sanitizeTerminalText(text), text);
   }
 });
@@ -94,6 +95,14 @@ test('normalizeRecipeUrl checks an unwrapped address like a typed one', () => {
     normalizeRecipeUrl('https://www.google.com/url?q=https%3A%2F%2Fexample.com%2F%1B%5D0%3Bspoofed%07pie'),
     'https://example.com/%1B]0;spoofed%07pie',
   );
+});
+
+test('normalizeRecipeUrl encodes characters that a terminal would act on, or that nobody can see', () => {
+  assert.equal(
+    normalizeRecipeUrl('https://example.com/pie?\u001b]0;pwn\u0007\u009b31m\u202e&q=\u00e9'),
+    'https://example.com/pie?%1B]0;pwn%07%C2%9B31m%E2%80%AE&q=\u00e9',
+  );
+  assert.equal(normalizeRecipeUrl('example.com/a\tb\nc'), 'https://example.com/abc');
 });
 
 test('normalizeRecipeUrl removes tracking and leaves the rest of the address alone', () => {
