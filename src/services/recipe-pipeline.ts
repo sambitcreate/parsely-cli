@@ -106,7 +106,7 @@ async function upload(
   options: { folderId?: string; onWait?: (seconds: number) => void },
 ): Promise<CloudParseResult> {
   const html = recipePage(recipe);
-  const saveOptions = { ...options, save: true };
+  const saveOptions = { ...options, save: true, failure: 'Parsely could not save this recipe' };
   return requireSaved(url === undefined
     // As 'html' and not 'json', because only recipe data on a page is kept word for word.
     ? await client.parseMultimodal({ kind: 'html', mimeType: 'text/html', content: html }, saveOptions)
