@@ -6,7 +6,6 @@ import {
   assertSafePublicUrl,
   getUrlHost,
   normalizeRecipeUrl,
-  sanitizeTerminalText,
 } from '../utils/helpers.js';
 import { readRecipeInPage } from './page-reader.js';
 import { containsBrowserChallenge } from './page-recipe.js';
@@ -303,9 +302,13 @@ function statusError(status: number): ScrapeError | undefined {
 }
 
 function noRecipeError(html: string): ScrapeError {
-  return containsBrowserChallenge(html)
-    ? new ScrapeError('The site checks for robots and did not show this page to this computer.', 'refused')
-    : new ScrapeError('No recipe data was found on this page.', 'no-recipe');
+  if (containsBrowserChallenge(html)) {
+    return new ScrapeError('The site checks for robots and did not show this page to this computer.', 'refused');
+  }
+  const members = /<input[^>]+type=["']?password/i.test(html)
+    ? ' It has a form to sign in, so the site may show the recipe only to members.'
+    : '';
+  return new ScrapeError(`No recipe data was found on this page.${members}`, 'no-recipe');
 }
 
 /** Refuse an address on a private network, and say when a name does not exist. */
@@ -384,8 +387,8 @@ async function readDownload(url: string, timeoutMs: number, signal?: AbortSignal
 
     const contentType = response.headers.get('content-type') ?? '';
     if (contentType && !/text|html|xml|json/i.test(contentType)) {
-      const kind = sanitizeTerminalText(contentType.split(';')[0]!.trim());
-      throw new ScrapeError(`This link opens a file (${kind}), not a web page.`, 'unreadable');
+      const kind = /^[\w.+-]{1,40}\/[\w.+-]{1,40}(?=\s*(?:;|$))/.exec(contentType)?.[0];
+      throw new ScrapeError(`This link opens a file${kind ? ` (${kind})` : ''}, not a web page.`, 'unreadable');
     }
 
     const html = decodePage(await readBody(response), contentType);
