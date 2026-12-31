@@ -371,6 +371,23 @@ test('create warns about duplicates when the recipe may have been saved without 
   );
 });
 
+test('a stop signal ends a command at once', async (t) => {
+  let asked = () => {};
+  const { server, configDir } = await setup(t, { before: () => { asked(); return new Promise(() => {}); } });
+  const env = {
+    PATH: process.env['PATH'], HOME: configDir, PARSELY_DISABLE_KEYCHAIN: '1',
+    PARSELY_API_KEY: API_KEY, PARSELY_API_URL: server.baseUrl,
+  };
+  for (const [signal, expected] of [['SIGTERM', 143], ['SIGHUP', 129]] as const) {
+    const waiting = new Promise<void>((resolve) => { asked = resolve; });
+    const child = spawn(process.execPath, ['--import', 'tsx', cliPath, 'folders'], { cwd: path.dirname(cliPath), env });
+    const exited = new Promise((resolve) => { child.once('exit', resolve); });
+    await waiting;
+    child.kill(signal);
+    assert.equal(await exited, expected);
+  }
+});
+
 test('the installed command passes these outcomes on as exit codes, with errors on stderr', async (t) => {
   const { server, configDir } = await setup(t, { access: 'cookbook-read' });
   const { recipeId } = server.addRecipe({ title: 'Soup' });
