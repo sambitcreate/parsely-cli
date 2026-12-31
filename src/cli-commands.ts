@@ -17,9 +17,7 @@ import {
   formatRecipeMarkdown,
   fromMcpRecipeDetail,
 } from './services/recipe-format.js';
-import { resolveAndParseRecipe } from './services/recipe-pipeline.js';
 import type { Recipe, scrapeRecipe } from './services/scraper.js';
-import { runCookbookCommand } from './cookbook-commands.js';
 import { shouldBypassInteractiveTui, type CliCommand } from './utils/cli-args.js';
 import { CliError, EXIT_CODES } from './utils/errors.js';
 
@@ -342,6 +340,7 @@ export async function runCliCommand(
       baseUrl: resolveCredentialBaseUrl(creds, command.apiUrl, env),
       fetchImpl: options.fetchImpl,
     });
+    const { runCookbookCommand } = await import('./cookbook-commands.js');
     await runCookbookCommand(command, client, { stdout, stderr, stdin, stdinIsTTY, cwd });
     return {};
   }
@@ -351,6 +350,7 @@ export async function runCliCommand(
     throw new CliError('--folder only applies when saving. Add --save.', EXIT_CODES.usage);
   }
 
+  const { resolveAndParseRecipe } = await import('./services/recipe-pipeline.js');
   const result = await resolveAndParseRecipe(command.input, {
     save: command.save,
     folder: command.folder,

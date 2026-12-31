@@ -3,8 +3,6 @@ import { createRequire } from 'node:module';
 import { sanitizeTerminalText } from './utils/helpers.js';
 import { parseCliArgs, shouldBypassInteractiveTui } from './utils/cli-args.js';
 import { exitCodeForError } from './utils/errors.js';
-import { runCliCommand } from './cli-commands.js';
-import { runCli } from './cli-runtime.js';
 
 const require = createRequire(import.meta.url);
 const { version } = require('../package.json') as { version: string };
@@ -110,12 +108,14 @@ async function main() {
     return;
   }
 
+  const { runCliCommand } = await import('./cli-commands.js');
   const stdoutIsTTY = process.stdout.isTTY === true;
   const stdinIsTTY = process.stdin.isTTY === true;
 
   if (command.kind === 'get' && !shouldBypassInteractiveTui(command, { stdoutIsTTY, stdinIsTTY })) {
     const result = await runCliCommand(command, { stdoutIsTTY, stdinIsTTY });
     if (result.openTui) {
+      const { runCli } = await import('./cli-runtime.js');
       await runCli(result.openTui.initialUrl, {
         initialRecipe: result.openTui.initialRecipe,
         apiUrl: result.openTui.apiUrl,
@@ -134,6 +134,7 @@ async function main() {
   }
 
   if (command.kind === 'parse') {
+    const { runCli } = await import('./cli-runtime.js');
     await runCli(command.input, {
       apiUrl: command.apiUrl,
       folder: command.folder,

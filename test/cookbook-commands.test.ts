@@ -422,3 +422,22 @@ test('the installed command passes these outcomes on as exit codes, with errors 
   })));
   assert.equal(server.recipes.size, 1);
 });
+
+test('commands that only talk to Parsely do not load the UI or the page reader', async (t) => {
+  const { server, configDir } = await setup(t);
+  const { recipeId } = server.addRecipe({ title: 'Soup' });
+  const env = {
+    PATH: process.env['PATH'], HOME: configDir, PARSELY_DISABLE_KEYCHAIN: '1',
+    PARSELY_API_KEY: API_KEY, PARSELY_API_URL: server.baseUrl,
+  };
+  const refuse = new URL('./support/refuse-heavy-modules.mjs', import.meta.url).href;
+  await Promise.all([['--version'], ['status'], ['list'], ['search', 'soup'], ['get', recipeId]].map(async (args) => {
+    const child = spawn(process.execPath, ['--import', 'tsx', '--import', refuse, cliPath, ...args], {
+      cwd: path.dirname(cliPath), env, stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    let err = '';
+    child.stderr.on('data', (chunk) => { err += chunk; });
+    const code = await new Promise((resolve) => { child.once('close', resolve); });
+    assert.equal(code, 0, `${args.join(' ')}: ${err}`);
+  }));
+});

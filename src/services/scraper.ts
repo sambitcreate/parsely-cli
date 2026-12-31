@@ -1,4 +1,4 @@
-import puppeteer, { TimeoutError, type LaunchOptions, type Page } from 'puppeteer-core';
+import type { Browser, LaunchOptions, Page, PuppeteerNode } from 'puppeteer-core';
 import * as cheerio from 'cheerio';
 import { constants as fsConstants } from 'node:fs';
 import { access } from 'node:fs/promises';
@@ -13,6 +13,7 @@ import {
 } from '../utils/helpers.js';
 import { startBrowserProxy, type BrowserProxy } from '../utils/browser-proxy.js';
 import { CliError, EXIT_CODES } from '../utils/errors.js';
+import { countServings, DIMENSIONS } from '../utils/servings.js';
 import { safePublicFetchWithRedirects, UnsafeRedirectError } from '../utils/ssrf.js';
 
 /* ------------------------------------------------------------------ */
@@ -492,24 +493,6 @@ function parseDurationPart(value: string, pattern: RegExp): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
-const NUMBER = String.raw`(?<![\d.])\d{1,5}(?:\.\d{1,3})?(?:\s?[¼½¾⅓⅔⅛]|\s\d/\d)?`;
-const SIZE_UNIT = String.raw`(?:\s?["″”]|-?in\b|[\s-]?(?:inch(?:es)?|cm|mm|px|pixels?|kg|g|grams?|ml|oz|ounces?|lbs?|pounds?)\b)`;
-const DIMENSIONS = new RegExp(`${NUMBER}${SIZE_UNIT}?-?(?:\\s?(?:[x×]|by)\\s?${NUMBER}${SIZE_UNIT}?)+`, 'giu');
-const SIZES = new RegExp(
-  `${DIMENSIONS.source}|${NUMBER}(?:-?\\s?(?:[-–]|to|or)\\s?${NUMBER})?${SIZE_UNIT}`,
-  'giu',
-);
-
-const FRACTIONS: Record<string, number> = {
-  '½': 1 / 2, '1/2': 1 / 2, '⅓': 1 / 3, '1/3': 1 / 3, '⅔': 2 / 3, '2/3': 2 / 3, '¼': 1 / 4, '1/4': 1 / 4, '¾': 3 / 4, '3/4': 3 / 4,
-};
-const FRACTION = String.raw`[½⅓⅔¼¾]|[123]/[234](?!\d)`;
-const COUNT = new RegExp(
-  String.raw`(?<![\d.-])(?:(?<only>${FRACTION})|(?<whole>\d+(?:\.\d+)?)(?:\s?(?<part>${FRACTION}))?)`
-  + String.raw`(?<dozen>(?:\s?(?:[-–]|to|or)\s?\d+)?\s?dozen\b)?`,
-  'iu',
-);
-
 /** Read how many a recipe makes. Returns 0 when it does not say. */
 export function parseServings(value: unknown): number {
   if (Array.isArray(value)) {
@@ -519,12 +502,7 @@ export function parseServings(value: unknown): number {
   }
   if (isRecord(value)) return parseServings(value.value ?? value.minValue);
 
-  const text = (typeof value === 'number' ? String(value) : normalizeText(value) ?? '')
-    .replace(/(?<=\d),(?=\d{3}(?!\d))/g, '');
-  // "one 9-inch tart" and "1200 x 800" are sizes, not counts.
-  const { whole, part, only, dozen } = text.replace(SIZES, ' ').match(COUNT)?.groups ?? {};
-  const count = Number(whole ?? 0) + (FRACTIONS[part ?? only ?? ''] ?? 0);
-  return Number.isFinite(count) ? count * (dozen ? 12 : 1) : 0;
+  return countServings(typeof value === 'number' ? String(value) : normalizeText(value) ?? '');
 }
 
 /** The yield in words, such as "12 muffins". A bare number is only `servings`. */
@@ -1013,7 +991,7 @@ async function readDownload(url: string, timeoutMs: number, signal?: AbortSignal
   }
 }
 
-async function launchChrome(options: LaunchOptions) {
+async function launchChrome(puppeteer: PuppeteerNode, options: LaunchOptions): Promise<Browser> {
   try {
     // With a pipe, Chrome also exits when this program is killed.
     return await puppeteer.launch({ ...options, pipe: true });
@@ -1039,14 +1017,15 @@ async function readWithChrome(
   signal?: AbortSignal,
 ): Promise<Recipe> {
   const { signal: timedSignal, cleanup } = createTimedSignal(signal, CHROME_TIMEOUT_MS);
-  let browser: Awaited<ReturnType<typeof puppeteer.launch>> | undefined;
+  const { default: puppeteer, TimeoutError } = await import('puppeteer-core');
+  let browser: Browser | undefined;
   let proxy: BrowserProxy | undefined;
   let refusedAddress: ScrapeError | undefined;
   let status = 0;
 
   try {
     proxy = await startBrowserProxy(timedSignal);
-    browser = await launchChrome({
+    browser = await launchChrome(puppeteer, {
       headless: true,
       executablePath: chromePath,
       protocolTimeout: CHROME_ANSWER_TIMEOUT_MS,

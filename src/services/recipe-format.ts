@@ -1,13 +1,14 @@
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { parseServings, type Recipe, type NutritionInfo } from './scraper.js';
+import type { Recipe, NutritionInfo } from './scraper.js';
 import type {
   CookbookRecipeDetail,
   CookbookRecipeSummary,
   EphemeralRecipePayload,
 } from './parsely-client.js';
 import { formatMinutes } from '../utils/helpers.js';
+import { countServings } from '../utils/servings.js';
 
 type CloudRow = { text: string; section?: string } | string;
 
@@ -136,7 +137,7 @@ export function instructionRows(recipe: Recipe): RecipeRow[] {
 export function yieldRows(recipe: Recipe): Array<{ label: 'Servings' | 'Yield'; value: string }> {
   const { servings, yieldText } = recipe;
   return [
-    ...(servings > 0 && !(yieldText && parseServings(yieldText) === servings)
+    ...(servings > 0 && !(yieldText && countServings(yieldText) === servings)
       ? [{ label: 'Servings' as const, value: String(servings) }]
       : []),
     ...(yieldText ? [{ label: 'Yield' as const, value: yieldText }] : []),
