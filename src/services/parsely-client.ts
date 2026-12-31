@@ -637,7 +637,7 @@ export class ParselyClient {
       returnData: true,
       autoSave: Boolean(options.save),
       ...(options.folderId ? { folderId: options.folderId } : {}),
-    }, options, 'Parsely cloud parse failed', 'This Parsely server cannot read recipe links. Check the API URL.');
+    }, options, options.html === undefined ? 'Parsely cloud parse failed' : 'Parsely could not save this recipe', 'This Parsely server cannot read recipe links. Check the API URL.');
 
     return {
       recipe: extractRecipePayload(body.recipe as Json, url),

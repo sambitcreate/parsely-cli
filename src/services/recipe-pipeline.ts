@@ -45,6 +45,8 @@ export interface ParsePipelineResult {
   folderId?: string | null;
   isPrivate: boolean;
   warning?: string;
+  /** Why it was not saved, when Parsely or the connection gave an error. */
+  saveError?: unknown;
 }
 
 /** What this computer found, and what is wrong with it. */
@@ -53,6 +55,8 @@ interface LocalReading {
   problem?: string;
   error?: ScrapeError;
 }
+
+type ServerReading = CloudParseResult & Pick<ParsePipelineResult, 'saveError'>;
 
 const NOT_SAVED = 'Parsely did not save this recipe.';
 /** Parsely would not get further than this computer. */
@@ -86,7 +90,7 @@ function readFileHere({ kind, content }: MultimodalParsePayload): LocalReading {
   return checkRecipe(extractRecipeFromHtml(html));
 }
 
-function notSavedWarning(error: unknown): string {
+export function notSavedWarning(error: unknown): string {
   const message = error instanceof Error ? error.message : NOT_SAVED;
   const answerLost = error instanceof ParselyApiError && (error.code === 'timeout' || error.code === 'unreadable');
   return answerLost
@@ -123,13 +127,13 @@ function requireSaved(result: CloudParseResult): CloudParseResult {
 async function readByParsely(
   read: (save: boolean) => Promise<CloudParseResult>,
   save: boolean | 'auto',
-): Promise<CloudParseResult> {
+): Promise<ServerReading> {
   try {
     const result = await read(save !== false);
     return save && !result.saved ? { ...result, warning: result.warning ?? NOT_SAVED } : result;
   } catch (error) {
     if (save !== 'auto' || !isOnlyAboutSaving(error)) throw error;
-    return { ...await read(false), warning: notSavedWarning(error) };
+    return { ...await read(false), warning: notSavedWarning(error), saveError: error };
   }
 }
 
@@ -165,6 +169,7 @@ export async function resolveAndParseRecipe(
   // First the folder, so a wrong name fails before anything is saved.
   let folderId: string | undefined;
   let warning: string | undefined;
+  let saveError: unknown;
   if (client && save && options.folder) {
     onStatus?.(`Resolving folder "${options.folder}"…`);
     try {
@@ -175,6 +180,7 @@ export async function resolveAndParseRecipe(
       if (save === true || signal?.aborted || !canGoOn) throw error;
       save = false;
       warning = notSavedWarning(error);
+      saveError = error;
     }
   }
 
@@ -188,9 +194,9 @@ export async function resolveAndParseRecipe(
     onStatus?.(`Parsely is busy. Trying again in ${inWords(seconds)}…`);
   };
   const readHere = (localRecipe: Recipe, note: string | undefined): ParsePipelineResult => ({
-    recipe: localRecipe, classified, saved: false, isPrivate: Boolean(payload), warning: note,
+    recipe: localRecipe, classified, saved: false, isPrivate: Boolean(payload), warning: note, saveError,
   });
-  const fromParsely = (result: CloudParseResult): ParsePipelineResult => ({
+  const fromParsely = (result: ServerReading): ParsePipelineResult => ({
     recipe: fromEphemeralRecipe(result.recipe, result),
     classified,
     saved: result.saved,
@@ -198,6 +204,7 @@ export async function resolveAndParseRecipe(
     folderId: result.folderId,
     isPrivate: result.isPrivate,
     warning: warning ?? result.warning,
+    saveError: saveError ?? result.saveError,
   });
 
   if (recipe && !problem) {
@@ -208,6 +215,7 @@ export async function resolveAndParseRecipe(
       return fromParsely(await upload(client, recipe, url, { folderId, onWait }));
     } catch (error) {
       if (save === true) throw error;
+      saveError = error;
       return readHere(recipe, notSavedWarning(error));
     }
   }
@@ -233,7 +241,7 @@ export async function resolveAndParseRecipe(
   }
 
   onStatus?.(payload ? `Parsely is reading ${payload.filename ?? payload.kind}…` : 'Parsely is reading the page…');
-  let result: CloudParseResult;
+  let result: ServerReading;
   try {
     result = await readByParsely((saveIt) => {
       const parseOptions = { save: saveIt, folderId: saveIt ? folderId : undefined, signal, onWait };
