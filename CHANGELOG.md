@@ -14,7 +14,7 @@ Made for scripts and AI agents first. Reading a recipe now also saves it, all co
 ### Breaking changes
 
 - **Reading saves.** When you are signed in, `parsely <link|file>` and the app save every recipe that has at least one ingredient and one step. Pass `--no-save` to only read. A link is saved as your private copy, as this computer read it.
-- **This computer reads links first**, also when you are signed in. Parsely's server reads a link only when this computer finds no complete recipe.
+- **This computer reads links, and HTML and JSON files, first**, also when you are signed in. Parsely's server reads them only when this computer finds no complete recipe.
 - **The OpenAI key is gone.** `OPENAI_API_KEY`, `PARSELY_OPENAI_MODEL`, and `~/.config/parsely/.env` are no longer read. Sign in, and Parsely reads the pages that this computer cannot.
 - **`--save` fails when it cannot save.** It prints no recipe then, and the exit code says why.
 
@@ -30,7 +30,7 @@ Made for scripts and AI agents first. Reading a recipe now also saves it, all co
 | `--output recipe.json` writes Markdown | Writes JSON. Add `--markdown` for Markdown |
 | `--output -` writes a file with the name `-` | Prints to stdout |
 | `--json --markdown` prints JSON | An error |
-| A word that is not a command is read as a website | An error that names the closest command |
+| A word that is not a command is read as a website | An error, which suggests a command when one is close |
 | `search` gives 10 recipes | Gives 20. `--limit` changes it |
 | With `CI` set, a terminal opens the app | Prints the recipe |
 | With `--json`, errors are text | Errors are one line of JSON on stderr |
@@ -48,7 +48,7 @@ This is what reading a link or a file, `get`, `create`, and `edit` print.
 | `recipeId` of a recipe that was not saved | `null` |
 | `prepTime`, `cookTime`, `totalTime` | `prepTimeMinutes`, `cookTimeMinutes`, `totalTimeMinutes` |
 | `0` for a time that is not known | `null` |
-| `originalUrl` | `sourceUrl` |
+| `originalUrl` | `sourceUrl`, and `null` for a file |
 | `ingredients[].id`, `instructions[].id`, `instructions[].step` | Removed. The order of the list counts |
 | `ingredients[].checked` is always `false` | The real value in the cookbook, and `null` for a recipe that was just read |
 | `ingredientSections`, `instructionSections` | Removed. Every line has its `section` |
