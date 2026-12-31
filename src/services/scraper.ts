@@ -192,7 +192,7 @@ function collectJsonLd(scripts: string[]): { recipes: JsonLdNode[]; nodesById: M
         candidates.push(obj['@graph']);
       }
 
-      candidates.push(...Object.values(obj));
+      for (const item of Object.values(obj)) candidates.push(item);
     }
   }
 
@@ -222,9 +222,7 @@ function pickRecipe(recipes: JsonLdNode[], pageTitles: string[]): JsonLdNode | n
 
   for (const recipe of recipes) {
     const ingredients = toList(recipe.recipeIngredient ?? recipe.ingredients).length;
-    const steps = toList(recipe.recipeInstructions)
-      .flatMap((step) => (isRecord(step) && step.itemListElement ? toList(step.itemListElement) : [step]))
-      .length;
+    const steps = stepRows(recipe.recipeInstructions).length;
     const rows = ingredients + steps;
     const complete = ingredients > 0 && steps > 0;
     const name = textWords(normalizeText(recipe.name) ?? '').join(' ');
@@ -366,18 +364,35 @@ export function tidyRecipeText(input: string): string {
   return text.split('').filter((_char, index) => !removed.has(index)).join('').trim();
 }
 
+/** No single text in a recipe is this long, and reading one takes time. */
+const TEXT_LIMIT = 20_000;
+const BLOCK_ELEMENTS = 'br, p, div, li, ul, ol, tr, h1, h2, h3, h4, h5, h6';
+
+/** The text of a value, which may be HTML, with a line for each block in it. */
+function readLines(value: unknown): string[] {
+  if (typeof value !== 'string') return [];
+
+  // Half of a character pair makes the HTML parser throw.
+  let text = value.trim().slice(0, TEXT_LIMIT).replace(/\p{Surrogate}/gu, '');
+  const hasTags = /<[a-z/!]/i.test(text);
+  if (hasTags || text.includes('&')) {
+    // The source of HTML is often wrapped in the middle of a sentence.
+    const $ = cheerio.load(`<body>${hasTags ? text.replace(/\s+/g, ' ') : text}</body>`);
+    $(BLOCK_ELEMENTS).before('\n').after('\n');
+    text = $('body').text();
+  }
+  return sanitizeTerminalText(text.replace(/\r\n?/g, '\n')).split('\n').filter((line) => line.trim());
+}
+
 function normalizeText(value: unknown): string | undefined {
-  if (typeof value !== 'string') {
-    return undefined;
-  }
+  return tidyRecipeText(readLines(value).join('\n')) || undefined;
+}
 
-  const trimmed = value.trim();
-  if (!trimmed) {
-    return undefined;
-  }
-
-  const $ = cheerio.load(`<body>${trimmed}</body>`);
-  return tidyRecipeText(sanitizeTerminalText($('body').text())) || undefined;
+/** Some pages give a whole list as one text, with a line or paragraph for each row. */
+function splitSoleText(value: unknown): string[] | undefined {
+  const [text, ...others] = toList(value);
+  if (typeof text !== 'string' || others.length > 0) return undefined;
+  return readLines(text).map(tidyRecipeText).filter(Boolean);
 }
 
 function normalizeSectionName(value: unknown): string | undefined {
@@ -385,40 +400,49 @@ function normalizeSectionName(value: unknown): string | undefined {
   return name && !/^ingredients?$/iu.test(name) ? name : undefined;
 }
 
-function normalizeInstruction(value: unknown): RecipeInstruction | undefined {
-  if (typeof value === 'string') {
-    return normalizeText(value);
-  }
+/** Put the heading of a step before its text, unless the text repeats it or it only counts. */
+function withStepName(name: string | undefined, text: string): string {
+  const words = textWords(name ?? '').join(' ');
+  if (!name || /^(?:(?:\p{L}+ )?\d+)?$/u.test(words) || textWords(text).join(' ').includes(words)) return text;
+  return /[.:!?]$/.test(name) ? `${name} ${text}` : `${name}: ${text}`;
+}
 
+interface StepRow {
+  text: string;
+  section?: string;
+}
+
+const MAX_STEP_DEPTH = 10;
+
+/** Every step in a schema.org `recipeInstructions` value, with the name of the HowToSection around it. */
+function stepRows(value: unknown, section?: string, depth = 0): StepRow[] {
+  if (depth > MAX_STEP_DEPTH) return [];
+  if (Array.isArray(value)) return value.flatMap((item) => stepRows(item, section, depth + 1));
   if (!isRecord(value)) {
-    return undefined;
+    const text = normalizeText(value);
+    return text ? [{ text, section }] : [];
   }
 
-  // A step can have a name too, but only a HowToSection groups steps.
-  const section = schemaTypeNames(value['@type']).includes('howtosection')
-    ? normalizeSectionName(value.name)
-    : undefined;
+  const isSection = schemaTypeNames(value['@type']).includes('howtosection');
+  const within = isSection ? normalizeSectionName(value.name) ?? section : section;
   const text = normalizeText(value.text);
-  const itemListElement = toList(value.itemListElement)
-    .map((item) => normalizeText(isRecord(item) ? item.text : item))
-    .filter((item): item is string => Boolean(item))
-    .map((item) => ({ text: item }));
+  const rows = [
+    ...(text ? [{ text, section: within }] : []),
+    ...stepRows(value.itemListElement ?? value.item, within, depth + 1),
+  ];
+  if (isSection) return rows;
 
-  if (!text && itemListElement.length === 0) {
-    return undefined;
-  }
-
-  return {
-    ...(section ? { section } : {}),
-    ...(text ? { text } : {}),
-    ...(itemListElement.length > 0 ? { itemListElement } : {}),
-  };
+  const name = normalizeText(value.name);
+  const [first, ...rest] = rows;
+  if (first) return [{ ...first, text: withStepName(name, first.text) }, ...rest];
+  return name ? [{ text: name, section }] : [];
 }
 
 function normalizeInstructions(value: unknown): RecipeInstruction[] | undefined {
-  const steps = toList(value)
-    .map((step) => normalizeInstruction(step))
-    .filter((step): step is RecipeInstruction => Boolean(step));
+  const lines = splitSoleText(value);
+  const steps = lines
+    ? lines.map((line) => (lines.length > 1 ? line.replace(/^\d{1,2}[.)]\s+/, '') : line))
+    : stepRows(value).map((row) => (row.section ? row : row.text));
 
   return steps.length > 0 ? steps : undefined;
 }
@@ -429,6 +453,7 @@ function parseTimeField(value: unknown): number {
   }
   if (typeof value === 'string') {
     const trimmed = value.trim();
+    if (trimmed.length > 100) return 0;
     const mins = isoToMinutes(trimmed);
     if (mins >= 0) return mins;
 
@@ -461,17 +486,31 @@ const SIZES = new RegExp(
   'giu',
 );
 
+const FRACTIONS: Record<string, number> = {
+  '½': 1 / 2, '1/2': 1 / 2, '⅓': 1 / 3, '1/3': 1 / 3, '⅔': 2 / 3, '2/3': 2 / 3, '¼': 1 / 4, '1/4': 1 / 4, '¾': 3 / 4, '3/4': 3 / 4,
+};
+const FRACTION = String.raw`[½⅓⅔¼¾]|[123]/[234](?!\d)`;
+const COUNT = new RegExp(
+  String.raw`(?<![\d.-])(?:(?<only>${FRACTION})|(?<whole>\d+(?:\.\d+)?)(?:\s?(?<part>${FRACTION}))?)`
+  + String.raw`(?<dozen>(?:\s?(?:[-–]|to|or)\s?\d+)?\s?dozen\b)?`,
+  'iu',
+);
+
 /** Read how many a recipe makes. Returns 0 when it does not say. */
 export function parseServings(value: unknown): number {
   if (Array.isArray(value)) {
-    return value.reduce<number>((found, item) => found || parseServings(item), 0);
+    const counts = value.map((item) => ({ item, count: parseServings(item) })).filter(({ count }) => count > 0);
+    const people = counts.find(({ item }) => /\b(?:servings?|serves|people|persons?)\b/i.test(findYieldText(item) ?? ''));
+    return (people ?? counts[0])?.count ?? 0;
   }
   if (isRecord(value)) return parseServings(value.value ?? value.minValue);
 
-  const text = typeof value === 'number' ? String(value) : normalizeText(value) ?? '';
+  const text = (typeof value === 'number' ? String(value) : normalizeText(value) ?? '')
+    .replace(/(?<=\d),(?=\d{3}(?!\d))/g, '');
   // "one 9-inch tart" and "1200 x 800" are sizes, not counts.
-  const count = Number(text.replace(SIZES, ' ').match(/(?<![\d.-])\d+(?:\.\d+)?/)?.[0]);
-  return Number.isFinite(count) ? count : 0;
+  const { whole, part, only, dozen } = text.replace(SIZES, ' ').match(COUNT)?.groups ?? {};
+  const count = Number(whole ?? 0) + (FRACTIONS[part ?? only ?? ''] ?? 0);
+  return Number.isFinite(count) ? count * (dozen ? 12 : 1) : 0;
 }
 
 /** The yield in words, such as "12 muffins". A bare number is only `servings`. */
@@ -523,7 +562,7 @@ function normalizeRecipePayload(
   source: Recipe['source'],
 ): Recipe {
   const ingredientSource = recipe.recipeIngredient ?? recipe.ingredients;
-  const recipeIngredient = (Array.isArray(ingredientSource) ? ingredientSource : [ingredientSource])
+  const recipeIngredient = splitSoleText(ingredientSource) ?? toList(ingredientSource)
     .map((item) => normalizeText(item))
     .filter((item): item is string => Boolean(item));
 

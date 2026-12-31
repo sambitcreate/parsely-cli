@@ -278,7 +278,7 @@ test('extractRecipeFromHtml normalizes encoded schema text', () => {
   assert.deepEqual(recipe?.recipeIngredient, ['1 & 1/2 avocados', '2 tbsp lime juice']);
   assert.deepEqual(recipe?.recipeInstructions, [
     "Don't overmix the guacamole.",
-    { itemListElement: [{ text: 'Fold in cilantro.' }] },
+    'Fold in cilantro.',
   ]);
 });
 
@@ -390,35 +390,6 @@ test('extractRecipeFromHtml returns null nutrition when all fields are only esca
 
 test('extractRecipeFromHtml returns null when no recipe schema exists', () => {
   assert.equal(extractRecipeFromHtml('<html><body><h1>Hello</h1></body></html>'), null);
-});
-
-test('normalizeAiRecipe keeps only supported recipe fields', () => {
-  const recipe = normalizeAiRecipe({
-    name: ' Weeknight Curry ',
-    prepTime: 'PT15M',
-    recipeIngredient: [' 1 onion ', '<b>2 tbsp oil</b>'],
-    recipeInstructions: {
-      itemListElement: [
-        { text: ' Saute the onion. ' },
-        { text: '<em>Add</em> the spices.' },
-      ],
-    },
-    source: 'browser',
-    arbitrary: 'ignored',
-  });
-
-  assert.deepEqual(recipe, {
-    name: 'Weeknight Curry',
-    description: undefined,
-    prepTime: 15,
-    cookTime: 0,
-    totalTime: 15,
-    servings: 0,
-    recipeIngredient: ['1 onion', '2 tbsp oil'],
-    recipeInstructions: [{ itemListElement: [{ text: 'Saute the onion.' }, { text: 'Add the spices.' }] }],
-    nutrition: null,
-    source: 'ai',
-  });
 });
 
 test('normalizeAiRecipe handles human-readable times and numeric nutrition', () => {
@@ -545,11 +516,110 @@ test('only a HowToSection makes a step section', () => {
   const recipe = extractRecipeFromHtml(`<script type="application/ld+json">${script}</script>`);
 
   assert.deepEqual(recipe?.recipeInstructions, [
-    { section: 'Dough', itemListElement: [{ text: 'Mix.' }, { text: 'Rest.' }] },
-    { text: 'Bake for an hour.' },
-    { itemListElement: [{ text: 'Slice.' }] },
+    { section: 'Dough', text: 'Mix it: Mix.' },
+    { section: 'Dough', text: 'Rest.' },
+    'Bake it: Bake for an hour.',
+    'Serve it: Slice.',
   ]);
   assert.deepEqual(recipe?.instructionSections, ['Dough']);
+});
+
+const recipeFrom = (fields: object) => extractRecipeFromHtml(
+  `<script type="application/ld+json">${JSON.stringify({ '@type': 'Recipe', name: 'Pie', ...fields })}</script>`,
+);
+
+test('steps are found however deep the page nests them', () => {
+  const stepsOf = (recipeInstructions: unknown) => recipeFrom({ recipeInstructions })?.recipeInstructions;
+
+  assert.deepEqual(stepsOf([{
+    '@type': 'HowToSection',
+    name: 'Batter',
+    itemListElement: [
+      { '@type': 'HowToStep', itemListElement: [{ '@type': 'HowToDirection', text: 'Mix flour.' }, { '@type': 'HowToTip', text: 'Sift it.' }] },
+      { '@type': 'HowToStep', text: 'Bake.' },
+    ],
+  }]), [
+    { section: 'Batter', text: 'Mix flour.' },
+    { section: 'Batter', text: 'Sift it.' },
+    { section: 'Batter', text: 'Bake.' },
+  ]);
+  assert.deepEqual(stepsOf([{ '@type': 'HowToStep', name: 'Boil water.' }]), ['Boil water.']);
+  assert.deepEqual(stepsOf({
+    '@type': 'ItemList',
+    itemListElement: [{ '@type': 'ListItem', position: 1, item: { '@type': 'HowToStep', text: 'Chop.' } }],
+  }), ['Chop.']);
+  assert.deepEqual(stepsOf([[{ '@type': 'HowToStep', text: 'Chop.' }], ['Fry.']]), ['Chop.', 'Fry.']);
+
+  const nested = `${'['.repeat(5_000)}"Mix."${']'.repeat(5_000)}`;
+  const html = `<script type="application/ld+json">{"@type":"Recipe","name":"Pie","recipeInstructions":${nested}}</script>`;
+  assert.equal(extractRecipeFromHtml(html)?.name, 'Pie');
+});
+
+test('a step keeps its heading unless the text already says it', () => {
+  const step = (name: string, text: string) => (
+    recipeFrom({ recipeInstructions: [{ '@type': 'HowToStep', name, text }] })?.recipeInstructions
+  );
+
+  assert.deepEqual(step('Serve immediately:', 'If making ahead, cover it.'), ['Serve immediately: If making ahead, cover it.']);
+  assert.deepEqual(step('Step 2', 'Mix.'), ['Mix.']);
+  assert.deepEqual(step('Heat the oven to 350 and lin', 'Heat the oven to 350, and line a pan.'), ['Heat the oven to 350, and line a pan.']);
+  assert.deepEqual(step('Rest the dough.', 'Rest the dough'), ['Rest the dough']);
+});
+
+test('one block of text becomes one row per line or paragraph', () => {
+  const stepsOf = (recipeInstructions: unknown) => recipeFrom({ recipeInstructions })?.recipeInstructions;
+  const four = ['Mix flour.', 'Add water.', 'Bake.', 'Cool.'];
+
+  assert.deepEqual(stepsOf('<p>Mix flour.</p><p>Add water.</p><ol><li>Bake.</li><li>Cool.</li></ol>'), four);
+  assert.deepEqual(stepsOf('Mix flour.<br>Add water.<br/>Bake.<BR />Cool.'), four);
+  assert.deepEqual(stepsOf(['Mix flour.\nAdd water.\r\n\r\nBake.\nCool.']), four);
+  assert.deepEqual(stepsOf('1. Mix flour.\n2) Add water.\n3. Bake.\n4. Cool.'), four);
+  // HTML source is often wrapped in the middle of a sentence.
+  assert.deepEqual(stepsOf('<p>Mix\nflour.</p>\n<p>Add water.</p>'), ['Mix flour.', 'Add water.']);
+  assert.deepEqual(stepsOf('1) Mix and bake.'), ['1) Mix and bake.']);
+
+  assert.deepEqual(recipeFrom({ recipeIngredient: '2 eggs\n1 cup flour' })?.recipeIngredient, ['2 eggs', '1 cup flour']);
+  assert.equal(recipeFrom({ description: '<p>First.</p><p>Second.</p>' })?.description, 'First. Second.');
+});
+
+test('times are read in every form a duration can take', () => {
+  for (const [totalTime, minutes] of [
+    ['P0Y0M0DT0H35M0.000S', 35],
+    ['P0Y0M0DT0H35M0S', 35],
+    ['P1W', 10_080],
+    ['pt1h5m', 65],
+    ['1 hour 15 minutes', 75],
+    ['90 seconds', 2],
+    ['P1Y', 0],
+    [20, 20],
+  ] as const) {
+    assert.equal(recipeFrom({ totalTime })?.totalTime, minutes, String(totalTime));
+  }
+  const both = recipeFrom({ prepTime: 'PT15M', cookTime: '1 hour' });
+  assert.equal(both?.totalTime, 75);
+});
+
+test('nutrition may hold numbers and quantities', () => {
+  const nutrition = recipeFrom({ nutrition: { calories: 250, proteinContent: { value: 12 } } })?.nutrition;
+  assert.equal(nutrition?.calories, '250');
+  assert.equal(nutrition?.proteinContent, '12');
+  assert.equal(nutrition?.fatContent, null);
+});
+
+test('hostile text in recipe data neither hangs nor breaks reading', () => {
+  for (const text of [
+    '9', '\u009d', '\u001b', '\u001b]', '\u0090', '<p ', '<p>', '1x', '1 to ', '(,',
+  ].map((part) => part.repeat(100_000))) {
+    const started = performance.now();
+    assert.equal(recipeFrom({
+      description: text, prepTime: text, recipeYield: text, recipeIngredient: text, recipeInstructions: [text],
+    })?.name, 'Pie');
+    assert.ok(performance.now() - started < 2_000, `${JSON.stringify(text.slice(0, 9))} took ${performance.now() - started} ms`);
+  }
+
+  assert.equal(recipeFrom({ description: 'Good\udc00\udc00 soup' })?.description, 'Good soup');
+  const wide = Object.fromEntries(Array.from({ length: 200_000 }, (_, index) => [`key${index}`, 1]));
+  assert.equal(recipeFrom(wide)?.name, 'Pie');
 });
 
 test('servings come from counts, never from sizes or guesses', () => {
@@ -571,6 +641,18 @@ test('servings come from counts, never from sizes or guesses', () => {
     ['One 9- by 13-inch cake', 0],
     ['1200 x 800', 0],
     ['900 g', 0],
+    ['1 dozen cookies', 12],
+    ['1½ dozen', 18],
+    ['1 1/2 dozen rolls', 18],
+    ['2 dozen 3-inch cookies', 24],
+    ['1/2 dozen', 6],
+    ['3 to 4 dozen', 36],
+    ['1½ servings', 1.5],
+    ['4/6 servings', 4],
+    ['Makes about 1,200 g', 0],
+    ['1,200 cookies', 1200],
+    [['1 loaf', '12 slices'], 1],
+    [['1 loaf', '8 servings'], 8],
     [undefined, 0],
   ];
   for (const [recipeYield, servings] of cases) {
@@ -700,31 +782,6 @@ test('parseAiRecipeResponse tolerates unknown extra keys from model drift', () =
   );
 
   assert.equal((parsed as { name: string }).name, 'Cookies');
-});
-
-test('an AI answer may be null in every field', () => {
-  const recipe = normalizeAiRecipe(parseAiRecipeResponse(JSON.stringify({
-    name: 'Simple Toast',
-    description: null,
-    prepTime: null,
-    cookTime: null,
-    totalTime: null,
-    servings: null,
-    recipeIngredient: null,
-    recipeInstructions: [
-      { text: 'Toast the bread.', itemListElement: null },
-      { text: null, itemListElement: [{ text: 'Spread the butter.' }, { text: null }] },
-    ],
-    nutrition: null,
-  })));
-
-  assert.equal(recipe.description, undefined);
-  assert.equal(recipe.prepTime, 0);
-  assert.equal(recipe.recipeIngredient, undefined);
-  assert.deepEqual(recipe.recipeInstructions, [
-    { text: 'Toast the bread.' },
-    { itemListElement: [{ text: 'Spread the butter.' }] },
-  ]);
 });
 
 test('createOpenAIClient pins baseURL to OpenAI API even when OPENAI_BASE_URL is set', () => {

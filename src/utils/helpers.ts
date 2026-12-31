@@ -22,16 +22,13 @@ export function isoToMinutes(duration: string | undefined): number {
   if (!duration || typeof duration !== 'string') return -1;
 
   const match = duration.match(
-    /^P(?:(\d+(?:\.\d+)?)D)?T?(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)S)?$/,
+    /^P(?:0+Y)?(?:0+M)?(?:(\d+(?:\.\d+)?)W)?(?:(\d+(?:\.\d+)?)D)?T?(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)S)?$/i,
   );
   if (!match) return -1;
 
-  const days = Number.parseFloat(match[1] || '0');
-  const hours = Number.parseFloat(match[2] || '0');
-  const minutes = Number.parseFloat(match[3] || '0');
-  const seconds = Number.parseFloat(match[4] || '0');
+  const [weeks, days, hours, minutes, seconds] = match.slice(1).map((part) => Number.parseFloat(part || '0'));
 
-  return Math.ceil(days * 1440 + hours * 60 + minutes + seconds / 60);
+  return Math.ceil(weeks * 10_080 + days * 1440 + hours * 60 + minutes + seconds / 60);
 }
 
 /**
