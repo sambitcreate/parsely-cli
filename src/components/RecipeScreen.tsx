@@ -113,8 +113,7 @@ function aboutRows(recipe: Recipe, sourceUrl: string | undefined, width: number)
     [],
     ...fields(facts, width),
     ...(source ? wrapped(source, width, { fg: 'muted' }) : []),
-    ...(recipe.source === 'ai' ? wrapped('Read by AI. Check the amounts against the page.', width, { fg: 'muted' }) : []),
-    ...(facts.length > 0 || source || recipe.source === 'ai' ? [[]] : []),
+    ...(facts.length > 0 || source ? [[]] : []),
     ...(recipe.description ? [...wrapped(recipe.description, width, { fg: 'muted' }), []] : []),
     ...heading('Ingredients'),
     ...(ingredients.length > 0

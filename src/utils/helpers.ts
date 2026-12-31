@@ -1,8 +1,6 @@
-import { parse as parseDotenv } from 'dotenv';
 import dns from 'node:dns/promises';
-import { existsSync, readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { isAbsolute, join, resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 import net from 'node:net';
 
 const ANSI_ESCAPE_PATTERN =
@@ -40,44 +38,6 @@ export function formatMinutes(mins: number): string {
   const h = Math.floor(mins / 60);
   const m = mins % 60;
   return m > 0 ? `${h}h ${m}m` : `${h}h`;
-}
-
-function resolveUserConfigPath(): string {
-  const xdgConfigHome = process.env['XDG_CONFIG_HOME']?.trim();
-  const baseDir =
-    xdgConfigHome && isAbsolute(xdgConfigHome)
-      ? xdgConfigHome
-      : join(homedir(), '.config');
-
-  return join(baseDir, 'parsely', '.env');
-}
-
-/**
- * Load allowlisted OpenAI configuration without mutating process.env.
- * Checks process.env.OPENAI_API_KEY first, then falls back to reading only
- * OPENAI_API_KEY from $XDG_CONFIG_HOME/parsely/.env or ~/.config/parsely/.env.
- */
-export function loadConfig(): { openaiApiKey?: string } {
-  const envApiKey = process.env['OPENAI_API_KEY'];
-  if (envApiKey) {
-    return {
-      openaiApiKey: envApiKey,
-    };
-  }
-
-  let raw: string;
-  try {
-    raw = readFileSync(resolveUserConfigPath(), 'utf8');
-  } catch {
-    return {
-      openaiApiKey: undefined,
-    };
-  }
-
-  const parsed = parseDotenv(raw);
-  return {
-    openaiApiKey: parsed['OPENAI_API_KEY'] || undefined,
-  };
 }
 
 export function sanitizeTerminalText(input: string): string {
@@ -468,7 +428,7 @@ function withDnsTimeout<T>(operation: () => Promise<T>, signal?: AbortSignal): P
   let onAbort: (() => void) | undefined;
 
   const timeoutPromise = new Promise<never>((_, reject) => {
-    timeout = setTimeout(() => reject(new Error('DNS lookup timed out')), DNS_TIMEOUT_MS);
+    timeout = setTimeout(() => reject(Object.assign(new Error('DNS lookup timed out'), { code: 'ETIMEDOUT' })), DNS_TIMEOUT_MS);
   });
 
   const abortPromise = signal
@@ -539,6 +499,19 @@ export async function resolvePublicHostAddresses(
   }
 
   return addresses;
+}
+
+/** Connection options that use addresses already checked, instead of looking the name up again. */
+export function connectToAddresses(addresses: string[]) {
+  const found = addresses.map((address) => ({ address, family: net.isIP(address) }));
+  return {
+    lookup: ((_host, options, callback) => {
+      if (options.all) callback(null, found);
+      else callback(null, found[0]!.address, found[0]!.family);
+    }) satisfies net.LookupFunction,
+    autoSelectFamily: true,
+    autoSelectFamilyAttemptTimeout: 1_000,
+  };
 }
 
 /**

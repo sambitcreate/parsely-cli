@@ -1,5 +1,5 @@
 import net from 'node:net';
-import { resolvePublicHostAddresses } from './helpers.js';
+import { connectToAddresses, resolvePublicHostAddresses } from './helpers.js';
 
 /**
  * A SOCKS5 proxy on a loopback port that connects to public addresses only.
@@ -63,16 +63,7 @@ async function handleClient(client: net.Socket, signal?: AbortSignal): Promise<v
   }
   if (client.destroyed) return;
 
-  const upstream = net.connect({
-    host,
-    port,
-    // Connect to the checked addresses instead of looking the name up again.
-    lookup: (_host, _options, callback) => {
-      callback(null, addresses.map((address) => ({ address, family: net.isIP(address) })));
-    },
-    autoSelectFamily: true,
-    autoSelectFamilyAttemptTimeout: 1_000,
-  });
+  const upstream = net.connect({ host, port, ...connectToAddresses(addresses) });
   let connected = false;
   client.on('close', () => upstream.destroy());
   upstream.on('error', () => {
