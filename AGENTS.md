@@ -120,7 +120,7 @@ npm run build
 
 Run all three before you finish. Tests use Node's test runner. They check what a person or a script notices, not how the code is arranged. Most run the real code against `test/support/fake-mcp-server.ts`, which has the input rules and error texts of the real server.
 
-The terminal tests need `python3`, and one test opens a real Chrome. They are skipped where those are missing. For changes to React code, also run `npx -y react-doctor@latest . --verbose --diff`.
+The terminal tests need `python3`, and two tests open a real Chrome. They are skipped where those are missing. For changes to React code, also run `npx -y react-doctor@latest . --verbose --diff`.
 
 When behavior changes, update `help.ts`, `guide.ts`, `README.md` and `CHANGELOG.md` with it. This repository is public: no names of users, no local paths, and no keys.
 
