@@ -10,7 +10,7 @@
   "scripts": {
     "start": "tsx src/cli.tsx",
     "dev": "tsx watch src/cli.tsx",
-    "build": "tsc",
+    "build": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\" && tsc",
     "prepublishOnly": "npm run build",
     "test": "tsx --test \"test/**/*.test.ts\"",
     "typecheck": "tsc --noEmit"
