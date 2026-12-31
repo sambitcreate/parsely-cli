@@ -9,7 +9,7 @@ import type {
 import { plain } from './services/recipe-format.js';
 import { cookbookRecipeJson, type RecipeJson } from './services/recipe-json.js';
 import { RECIPE_FIELD_FLAGS, type CookbookCommand } from './utils/cli-args.js';
-import { CliError, EXIT_CODES } from './utils/errors.js';
+import { CliError, EXIT_CODES, recipeChanged } from './utils/errors.js';
 import { MAX_LOCAL_TEXT_BYTES, readStreamToBuffer, resolveUserPath } from './utils/input.js';
 
 export interface CookbookCommandIo {
@@ -132,19 +132,11 @@ function listsWithLostSections(input: { [list in typeof LISTS[number]]?: Row[] }
 
 type EditInput = z.infer<typeof editInputSchema>;
 
+/** These have their own commands, which leave the revision as it is. */
+const ORGANIZED = ['folderId', 'isFavorite', 'isPinned'];
+
 /** What `input` changes in this recipe. An input that was printed by `get --json` mostly repeats it. */
-function findChanges(input: EditInput, current: RecipeJson): EditRecipeInput {
-  const fixed = Object.entries(input)
-    .filter(([field, value]) => Object.hasOwn(NOT_EDITED, field) && !isDeepStrictEqual(value, current[field as keyof RecipeJson]))
-    .map(([field]) => field);
-  if (input.servings === null && current.servings !== null) fixed.push('servings');
-  if (fixed.length > 0) {
-    throw new CliError(
-      `\`parsely edit\` cannot change ${fixed.join(', ')} this way. Nothing was changed. `
-      + 'For folders, favorites and pins there are `move`, `favorite` and `pin`.',
-      EXIT_CODES.usage,
-    );
-  }
+function findChanges(input: EditInput, current: RecipeJson): { changes: EditRecipeInput; warnings: string[] } {
   const changes: EditRecipeInput = {};
   for (const field of ['title', 'description', 'notes', 'personalNotes'] as const) {
     if (input[field] !== undefined && (input[field] || null) !== current[field]) changes[field] = input[field] ?? '';
@@ -154,11 +146,32 @@ function findChanges(input: EditInput, current: RecipeJson): EditRecipeInput {
     const lines = input[list]?.map(lineText);
     if (lines && !isDeepStrictEqual(lines, current[list].map(({ text: line }) => line))) changes[list] = lines;
   }
-  return changes;
+
+  const fixed = Object.entries(input)
+    .filter(([field, value]) => Object.hasOwn(NOT_EDITED, field) && !isDeepStrictEqual(value, current[field as keyof RecipeJson]))
+    .map(([field]) => field);
+  if (input.servings === null && current.servings !== null) fixed.push('servings');
+  const hasChanges = Object.keys(changes).length > 0;
+  if (input.revision && input.revision !== current.revision && (hasChanges || fixed.length > 0)) {
+    throw recipeChanged(current.recipeId!);
+  }
+  if (fixed.length === 0) return { changes, warnings: [] };
+  // It was probably moved or marked after `get`, and the rest of the edit is still right.
+  if (hasChanges && fixed.every((field) => ORGANIZED.includes(field))) {
+    return {
+      changes,
+      warnings: [`The recipe has another ${fixed.join(', ')} than --input. That stays as it is: use \`move\`, \`favorite\` or \`pin\` to change it.`],
+    };
+  }
+  throw new CliError(
+    `\`parsely edit\` cannot change ${fixed.join(', ')} this way. Nothing was changed. `
+    + 'For folders, favorites and pins there are `move`, `favorite` and `pin`.',
+    EXIT_CODES.usage,
+  );
 }
 
-function requireConfirmable(yes: boolean, io: CookbookCommandIo): void {
-  if (!yes && !io.stdinIsTTY) {
+function requireConfirmable({ yes, json }: { yes: boolean; json: boolean }, io: CookbookCommandIo): void {
+  if (!yes && (json || !io.stdinIsTTY)) {
     throw new CliError('This cannot be undone. Add --yes to confirm.', EXIT_CODES.usage);
   }
 }
@@ -213,12 +226,15 @@ export async function runCookbookCommand(
       }
       let before: CookbookRecipeDetail | undefined;
       let changes: EditRecipeInput;
+      const warnings: string[] = [];
       if (command.input === undefined) {
         // Options hold only what they change, so there is nothing to compare.
         changes = command.fields;
       } else {
         before = (await client.getRecipe(recipeId)).recipe;
-        changes = findChanges(input, cookbookRecipeJson(before));
+        const found = findChanges(input, cookbookRecipeJson(before));
+        changes = found.changes;
+        warnings.push(...found.warnings);
       }
       const { revision, ...edits } = { ...changes, revision: input.revision };
       const isEmpty = Object.keys(edits).length === 0;
@@ -236,9 +252,9 @@ export async function runCookbookCommand(
         ? { recipe: before!, changed: false }
         : await client.editRecipe(recipeId, { ...edits, expectedRevision: revision });
       const lost = listsWithLostSections(input, cookbookRecipeJson(recipe));
-      const warnings = lost.length === 0 ? [] : [
-        `Some ${lost.join(' and ')} are now outside a section. Parsely keeps it only for lines that stay the same.`,
-      ];
+      if (lost.length > 0) {
+        warnings.push(`Some ${lost.join(' and ')} are now outside a section. Parsely keeps it only for lines that stay the same.`);
+      }
       print(
         { ...cookbookRecipeJson(recipe, { warnings }), changed },
         `${changed ? 'Updated' : 'No changes to'} ${quoted(recipe.title)} (${recipe.recipeId}).`,
@@ -301,7 +317,7 @@ export async function runCookbookCommand(
     }
 
     case 'remove': {
-      requireConfirmable(command.yes, io);
+      requireConfirmable(command, io);
       if (!command.yes) {
         const { recipe } = await client.getRecipe(command.recipeId);
         await confirm(`Remove ${quoted(recipe.title)} from your cookbook? This cannot be undone.`, io);
@@ -340,7 +356,7 @@ export async function runCookbookCommand(
     }
 
     case 'folder-delete': {
-      requireConfirmable(command.yes, io);
+      requireConfirmable(command, io);
       const folder = await client.resolveFolder(command.folder);
       if (!command.yes) {
         await confirm(`Delete folder ${quoted(folder.name)}? This cannot be undone. Its recipes stay in your cookbook.`, io);

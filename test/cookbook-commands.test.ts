@@ -240,6 +240,13 @@ test('in a terminal, remove and folders delete name the target and act only on y
   assert.equal(server.folders.size, 1);
   await answer(['folders', 'delete', 'dinner'], 'yes').run;
   assert.equal(server.folders.size, 0);
+
+  // A program reads JSON, and cannot answer.
+  for (const args of [['remove', recipeId, '--json'], ['folders', 'delete', 'dinner', '--json']]) {
+    const { run, asked } = answer(args, 'y');
+    await assert.rejects(run, /Add --yes/);
+    assert.equal(asked(), '');
+  }
 });
 
 test('a read-only key, a rejected key, and no key are told apart from an older server', async (t) => {
@@ -678,7 +685,7 @@ test('an edit of what get printed changes only that, keeps sections, and says wh
   assert.deepEqual(JSON.parse(changed.out).warnings, [changed.err.trim()]);
 
   for (const [change, field] of [
-    [{ tags: ['quick'] }, /cannot change tags/], [{ isFavorite: true }, /isFavorite[^]*`favorite`/], [{ servings: null }, /servings/],
+    [{ tags: ['quick'] }, /cannot change tags/], [{ servings: null }, /servings/],
     [{ recipeId: 'rec_other' }, /recipeId/],
   ] as const) {
     const refused = await edit({ ...await get(), title: 'Not this', ...change });
@@ -691,6 +698,30 @@ test('an edit of what get printed changes only that, keeps sections, and says wh
     stdin: JSON.stringify({ ...await get(), notes: 'Mine', sourceUrl: 'https://example.com' }),
   });
   assert.match(JSON.parse(copied.out).warnings[0], /left out: sourceUrl, notes, sections\.$/);
+});
+
+test('an edit still works after the recipe was moved or marked, and a newer version is a conflict', async (t) => {
+  const { server, cli } = await setup(t);
+  const { recipeId } = server.addRecipe(cake);
+  const printed = JSON.parse((await cli(['get', recipeId, '--json'])).out);
+  const edit = (change: object) => cli(['edit', recipeId, '--input', '-', '--json'], { stdin: JSON.stringify({ ...printed, ...change }) });
+  await cli(['favorite', recipeId]);
+
+  const alone = await edit({});
+  assert.equal(alone.code, 2);
+  assert.match(alone.err, /cannot change isFavorite[^]*`favorite`/);
+
+  const edited = await edit({ title: 'Better cake' });
+  assert.equal(edited.code, 0, edited.err);
+  assert.equal(server.recipes.get(recipeId)!.title, 'Better cake');
+  assert.equal(server.recipes.get(recipeId)!.isFavorite, true);
+  assert.match(JSON.parse(edited.out).warnings[0], /isFavorite[^]*stays as it is/);
+
+  // The revision is old now, which matters more than the other differences.
+  const stale = await edit({ title: 'Third cake' });
+  assert.equal(stale.code, 5);
+  assert.match(stale.err, /changed since you read it/);
+  assert.equal(server.recipes.get(recipeId)!.title, 'Better cake');
 });
 
 test('search asks for 20 recipes and says when there may be more', async (t) => {

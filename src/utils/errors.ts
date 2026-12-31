@@ -27,6 +27,12 @@ export function notSignedIn(message = 'You are not signed in.'): CliError {
   return new CliError(`${message} Run \`parsely login\` or set PARSELY_API_KEY.`, EXIT_CODES.auth, 'not_signed_in');
 }
 
+export function recipeChanged(recipeId: string): CliError {
+  return new CliError(
+    `The recipe changed since you read it. Run \`parsely get ${recipeId} --json\` again and redo the edit.`, EXIT_CODES.conflict,
+  );
+}
+
 export const SIGN_IN_ADVICE = 'Sign in with `parsely login`, and Parsely can read more pages.';
 
 interface ReadingHelp {

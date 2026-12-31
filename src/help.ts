@@ -15,7 +15,7 @@ const PRINT_OPTIONS: Option[] = [
   ['--markdown, --md', 'Print Markdown'],
   ['-o, --output <file>', 'Write to a file, as JSON when its name ends in .json. "-" is stdout'],
 ];
-const YES: Option = ['-y, --yes', 'Do not ask first. Needed when nobody is at a terminal'];
+const YES: Option = ['-y, --yes', 'Do not ask first. Needed with --json, and when nobody is at a terminal'];
 const INPUT: Option = ['--input <file|->', 'Read the fields as JSON. Takes what `get --json` prints'];
 const TEXT_FIELDS: Option[] = [
   ['--title <text>', 'Name of the recipe'],

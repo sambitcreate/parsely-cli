@@ -1,7 +1,7 @@
 import { createRequire } from 'node:module';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { DEFAULT_PARSELY_API_URL, isValidParselyApiKey } from './credentials.js';
-import { CliError, EXIT_CODES, ParselyApiError, withWait } from '../utils/errors.js';
+import { CliError, EXIT_CODES, ParselyApiError, recipeChanged, withWait } from '../utils/errors.js';
 import { sanitizeJsonStrings } from '../utils/helpers.js';
 
 const { version: CLI_VERSION } = createRequire(import.meta.url)('../../package.json') as { version: string };
@@ -602,11 +602,7 @@ export class ParselyClient {
       );
     } catch (error) {
       if (error instanceof ParselyApiError && error.code === 'conflict') {
-        throw new ParselyApiError(
-          `The recipe changed since you read it. Run \`parsely get ${recipeId} --json\` again and redo the edit.`,
-          error.status,
-          error.code,
-        );
+        throw recipeChanged(recipeId);
       }
       throw error;
     }
