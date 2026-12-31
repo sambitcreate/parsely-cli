@@ -144,8 +144,11 @@ export function App({
       if (controller.signal.aborted) return;
       cookbookStale.current = true;
       // A rejected key is as good as none, so offer to sign in again.
-      if (exitCodeForError(err) === EXIT_CODES.auth) setAccount('signed-out');
-      setCookbookProblem(errorMessage(err, 'Could not load your cookbook.'));
+      const rejected = exitCodeForError(err) === EXIT_CODES.auth;
+      if (rejected) setAccount('signed-out');
+      setCookbookProblem(rejected && process.env['PARSELY_API_KEY']?.trim()
+        ? 'Parsely rejected the key in PARSELY_API_KEY. Change or unset it, then start again.'
+        : errorMessage(err, 'Could not load your cookbook.'));
     }
   }, [apiUrl]);
 

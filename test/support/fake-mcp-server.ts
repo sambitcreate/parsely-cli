@@ -124,6 +124,8 @@ const missing = () => new ToolFailure('not_found', 'The requested cookbook resou
 export async function startFakeMcpServer(options: {
   apiKey: string;
   access?: 'cookbook-read' | 'cookbook-read-write';
+  /** When the key ends, in milliseconds. */
+  expiresAt?: number;
   /** Tools this server version does not have yet. */
   without?: ToolName[];
   /** Runs before each answer. It can wait, or return an HTTP status to fail with. */
@@ -320,7 +322,7 @@ export async function startFakeMcpServer(options: {
     }
     calls.push(name);
     if (name === 'parsely_connection_status') {
-      const status = { authenticated: true, credential: 'api_key', access };
+      const status = { authenticated: true, credential: 'api_key', access, expiresAt: options.expiresAt };
       return { content: [{ type: 'text', text: 'Parsely authenticated this API key.' }], structuredContent: status };
     }
     let result: object;

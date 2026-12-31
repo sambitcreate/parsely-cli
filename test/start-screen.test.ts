@@ -111,7 +111,7 @@ test('signing in on the start screen stores a working key and shows the cookbook
   await see(/Sign in to your cookbook/);
   const wrong = `parsely_mcp_v1_${'e'.repeat(16)}_${'f'.repeat(43)}`;
   await press(wrong, ENTER);
-  await see(/Parsely rejected this API key/);
+  await see(/Parsely rejected this key\. Copy all of it/);
   assert.deepEqual(fs.readdirSync(dir), []);
   await press('\u0015', API_KEY, ENTER);
   await see(/Signed in[^]*Recent[^]*Miso salmon/);
@@ -141,7 +141,7 @@ test('a key pasted into the start screen signs in, and is neither shown nor sear
 
 test('a rejected PARSELY_API_KEY is explained, because a saved key would not be used', async (t) => {
   const { dir, press, see } = await startApp(t, { envKey: `parsely_mcp_v1_${'e'.repeat(16)}_${'f'.repeat(43)}` });
-  await see(/Not signed in[^]*Parsely rejected this API key/);
+  await see(/Not signed in[^]*Parsely rejected the key in PARSELY_API_KEY/);
   await press(CTRL_L, API_KEY, ENTER);
   await see(/PARSELY_API_KEY is set in your shell/);
   assert.deepEqual(fs.readdirSync(dir), []);
