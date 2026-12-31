@@ -1,18 +1,21 @@
 import React, { type ComponentType, type ReactElement } from 'react';
 import { render } from 'ink';
-import { App, type AppProps } from './app.js';
+import { App, type AppProps, type SaveOutcome } from './app.js';
 import type { Recipe } from './services/scraper.js';
 import {
   createFrameWriter,
+  createKeyReader,
   createSynchronizedWriteProxy,
   resetDefaultTerminalBackground,
   shouldUseDisplayPalette,
   shouldUseSynchronizedOutput,
   type EnvMap,
 } from './utils/terminal.js';
+import { EXIT_CODES } from './utils/errors.js';
 
 interface InkRenderOptions {
   exitOnCtrlC: boolean;
+  stdin: NodeJS.ReadStream;
   stdout: NodeJS.WriteStream;
 }
 
@@ -32,8 +35,10 @@ export interface CliRuntimeDependencies {
   initialRecipe?: Recipe;
   renderApp?: InkRender;
   resetDefaultTerminalBackground?: () => string;
+  save?: AppProps['save'];
   shouldUseDisplayPalette?: (env?: EnvMap) => boolean;
   shouldUseSynchronizedOutput?: (env?: EnvMap) => boolean;
+  stderr?: Pick<NodeJS.WriteStream, 'write'>;
   stdout?: NodeJS.WriteStream;
 }
 
@@ -43,6 +48,16 @@ export const ENTER_ALT_SCREEN = '\u001B[?1049h\u001B[?7l\u001B[2J\u001B[H';
 export const EXIT_ALT_SCREEN = '\u001B[?7h\u001B[?1049l';
 
 const SIGNALS = { SIGHUP: 1, SIGINT: 2, SIGTERM: 15 } as const;
+
+/** Waits for saves that still run after the screen was closed. Ctrl+C is a plain interrupt again, and ends it. */
+async function finishSaves(saves: ReadonlySet<Promise<SaveOutcome>>, stderr: Pick<NodeJS.WriteStream, 'write'>): Promise<void> {
+  if (saves.size === 0) return;
+  stderr.write('Finishing the save\u2026\n');
+  for (const { saved, message } of await Promise.all(saves)) {
+    stderr.write(`${message}\n`);
+    if (!saved) process.exitCode = EXIT_CODES.error;
+  }
+}
 
 export async function runCli(
   initialUrl?: string,
@@ -103,8 +118,14 @@ export async function runCli(
     stdout.write(ENTER_ALT_SCREEN);
   }
 
+  const saves = new Set<Promise<SaveOutcome>>();
   const appProps: AppProps = {
     initialUrl,
+    save: dependencies.save,
+    onSave: (outcome) => {
+      saves.add(outcome);
+      void outcome.then(() => saves.delete(outcome));
+    },
     ...(dependencies.initialRecipe ? { initialRecipe: dependencies.initialRecipe } : {}),
     ...(dependencies.apiUrl ? { apiUrl: dependencies.apiUrl } : {}),
     ...(dependencies.folder ? { folder: dependencies.folder } : {}),
@@ -113,9 +134,12 @@ export async function runCli(
   try {
     instance = renderApp(React.createElement(AppComponent, appProps), {
       exitOnCtrlC: false,
+      stdin: createKeyReader(process.stdin),
       stdout: inkStdout,
     });
     await instance.waitUntilExit();
+    leave();
+    await finishSaves(saves, dependencies.stderr ?? process.stderr);
   } finally {
     leave();
     for (const signal of Object.keys(SIGNALS)) process.off(signal, leaveOnSignal);

@@ -72,7 +72,7 @@ test('every screen fills its rows exactly, whatever the size and the characters'
         drawStart(width, height, 'light', { ...view, recipes }),
         drawStart(width, height, 'light', { ...view, recipes: [], account: 'signed-out', problem: notice.message }),
         drawStart(width, height, 'light', { ...view, recipes, typed: readTyped('https://example.com/a') }),
-        drawSignIn(width, height, 'dark', { line: view.line, checking: false, problem: notice.message, host: 'parsely.us' }),
+        drawSignIn(width, height, 'dark', { line: view.line, problem: notice.message, keysPage: 'https://parsely.us/settings/api-keys' }),
         drawLoading(width, height, 'dark', { account: 'signed-in', title: `Opening ${awkward.name}`, detail: 'Reading' }),
         drawError(width, height, 'dark', { account: 'checking', message: notice.message, tips: ['Try again.'] }),
         drawRecipe(width, height, 'light', { recipe: awkward, notice }),
@@ -107,11 +107,31 @@ test('readTyped tells links, files, keys, and searches apart', () => {
   for (const search of ['tomato pasta', 'mac & cheese', 'no. 1 soup', 'chicken', '30 min. dinner']) {
     assert.deepEqual(readTyped(search), { kind: 'search', query: search });
   }
-  assert.deepEqual(readTyped('https://www.seriouseats.com/best-chili'), { kind: 'recipe', from: 'seriouseats.com' });
-  assert.deepEqual(readTyped('seriouseats.com/best-chili?x=1'), { kind: 'recipe', from: 'seriouseats.com' });
-  assert.deepEqual(readTyped('~/Desktop/My recipe.pdf'), { kind: 'recipe', from: 'My recipe.pdf' });
-  assert.deepEqual(readTyped('notes.md'), { kind: 'recipe', from: 'notes.md' });
+  for (const [input, from] of [
+    ['https://www.seriouseats.com/best-chili', 'seriouseats.com'],
+    ['seriouseats.com/best-chili?x=1', 'seriouseats.com'],
+    ['~/Desktop/My recipe.pdf', 'My recipe.pdf'],
+    ['notes.md', 'notes.md'],
+    // The web has site endings in every script. Their hosts show in the form that browsers send.
+    ['\u043f\u0440\u0438\u043c\u0435\u0440.\u0440\u0444/\u0440\u0435\u0446\u0435\u043f\u0442', 'xn--e1afmkfd.xn--p1ai'],
+  ] as const) {
+    assert.deepEqual(readTyped(input), { kind: 'recipe', input, from });
+  }
   assert.deepEqual(readTyped(`parsely_mcp_v1_${'a'.repeat(16)}_b`), { kind: 'key' });
+});
+
+test('readTyped takes the link out of a pasted message', () => {
+  const link = 'https://example.com/r';
+  for (const text of [`Look at this ${link}`, `<${link}>`, `${link} look`, `Dinner? (${link}).`, `"${link}"!`]) {
+    assert.deepEqual(readTyped(text), { kind: 'recipe', input: link, from: 'example.com' }, text);
+  }
+  for (const input of ['https://example.com/Soup_(food)', "https://example.com/mom's-pie"]) {
+    assert.deepEqual(readTyped(`try ${input}, today`), { kind: 'recipe', input, from: 'example.com' });
+  }
+});
+
+test('a dragged file is read by its real path', () => {
+  assert.deepEqual(readTyped("'/no/such dir/my soup.html' "), { kind: 'recipe', input: '/no/such dir/my soup.html', from: 'my soup.html' });
 });
 
 test('the start screen says what Enter does', () => {
@@ -120,10 +140,20 @@ test('the start screen says what Enter does', () => {
   assert.match(start('miso', { recipes }), /In your cookbook[^]*Miso salmon/);
   assert.match(start('https://example.com/a'), /\+ Get recipe from example\.com[^]*enter get/);
   assert.match(start('zzz'), /Nothing saved matches "zzz"\./);
+  assert.match(start('z'), /Keep typing to search your cookbook\./);
   assert.match(start('zzz', { loading: true }), /Loading/);
+  assert.match(start('zzz', { problem: 'The site is down.', canRetry: true }), /The site is down\.[^]*enter try again/);
+  assert.match(start('miso', { recipes, note: 'Only recent recipes. The search failed.' }), /Miso salmon[^]*Only recent recipes\./);
   assert.doesNotMatch(start('zzz'), /enter/);
   assert.match(start('', { account: 'signed-out' }), /Not signed in[^]*Paste a recipe link[^]*ctrl\+l sign in/);
   assert.match(start('soup', { account: 'signed-out' }), /not a link\. Sign in to search/);
+});
+
+test('the way out is shown in a narrow window too', () => {
+  const recipe = { ...baseRecipe, saved: true, recipeInstructions: Array.from({ length: 30 }, () => 'Stir.') };
+  assert.match(drawRecipe(44, 24, 'light', { recipe }).toString(), /scroll +esc back/);
+  assert.match(drawRecipe(60, 24, 'light', { recipe }).toString(), /esc back[^]*q quit/);
+  assert.match(start('miso', { recipes: [summary('Miso salmon')] }, 60), /esc clear +ctrl\+c exit/);
 });
 
 test('a typed key is never shown', () => {
@@ -131,7 +161,7 @@ test('a typed key is never shown', () => {
   assert.doesNotMatch(start(key), /parsely_mcp|aaa|bbb/);
   assert.match(start(key), /Sign in with this key/);
   const line = { before: key, after: '' };
-  assert.doesNotMatch(drawSignIn(96, 26, 'light', { line, checking: false, problem: '', host: 'parsely.us' }).toString(), /parsely_mcp|aaa|bbb/);
+  assert.doesNotMatch(drawSignIn(96, 26, 'light', { line, keysPage: 'https://parsely.us/settings/api-keys' }).toString(), /parsely_mcp|aaa|bbb/);
 });
 
 test('a long list and a long line scroll to keep the choice and the cursor in view', () => {
@@ -162,7 +192,7 @@ test('recipe view shows the yield in words, the video, nutrition, and notes', ()
     personalNotes: 'Less salt.\nMore basil.',
   };
   for (const width of [54, 132]) {
-    const view = pages({ recipe, sourceUrl: 'https://www.example.com/pie' }, width, 60)[0]!;
+    const view = pages({ recipe, from: 'example.com' }, width, 60)[0]!;
     for (const text of ['Servings 20', 'Yield 2 pies', 'https://example.com/v/1', 'Calories 400 kcal', 'Protein 20 g', 'Freezes well.', 'six', 'My notes', 'Less salt.', 'More basil.', 'example.com']) {
       assert.ok(view.includes(text), `${text} at ${width}`);
     }
@@ -203,7 +233,7 @@ test('a long error stays readable next to the recipe', () => {
 test('what is cut says so, and signing in stays possible in a short window', () => {
   const message = 'word '.repeat(200);
   const recipe = drawRecipe(44, 24, 'light', { recipe: baseRecipe, notice: { tone: 'error', message } }).toString();
-  assert.match(recipe, /word\u2026/);
+  assert.match(recipe, /wor\w*\u2026/);
   assert.match(drawError(80, 15, 'light', { account: 'signed-in', message, tips: [] }).toString(), /word\u2026/);
   for (let height = 11; height < 30; height += 1) {
     const problem = 'Parsely rejected this API key. It may have been revoked. Run `parsely login` with a new key.';

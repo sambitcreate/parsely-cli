@@ -7,7 +7,7 @@ import type { NutritionInfo, Recipe } from '../services/scraper.js';
 import type { ThemeMode } from '../theme.js';
 import { Canvas, type Span, type TextStyle } from '../ui/canvas.js';
 import { drawKeys, themeHint, type KeyHint } from '../ui/parts.js';
-import { formatMinutes, getUrlHost } from '../utils/helpers.js';
+import { formatMinutes } from '../utils/helpers.js';
 import { fitLines, fitText, getWidth, wrapText } from '../utils/text-layout.js';
 import { Screen, ThemeModeContext } from './Screen.js';
 
@@ -20,9 +20,19 @@ export interface RecipeNotice {
   message: string;
 }
 
+const SAVE_STATES = {
+  saved: ['\u25cf Saved to your cookbook', '\u25cf Saved'],
+  saving: ['Saving to your cookbook\u2026', 'Saving\u2026'],
+  unsaved: ['\u25cb Not saved', '\u25cb Not saved'],
+} as const;
+
 export interface RecipeView {
   recipe: Recipe;
-  sourceUrl?: string;
+  /** The site or file it comes from. */
+  from?: string;
+  saving?: boolean;
+  /** Saving is only possible after signing in. */
+  needsSignIn?: boolean;
   notice?: RecipeNotice | null;
   /** Rows scrolled past. */
   offset?: number;
@@ -93,13 +103,13 @@ const NUTRITION: Array<[label: string, key: keyof NutritionInfo]> = [
   ['Fiber', 'fiberContent'], ['Sugar', 'sugarContent'], ['Sodium', 'sodiumContent'],
 ];
 
-function aboutRows(recipe: Recipe, sourceUrl: string | undefined, width: number): Row[] {
+function aboutRows(recipe: Recipe, from: string | undefined, width: number): Row[] {
   const times: Array<[string, number]> = [['Prep', recipe.prepTime], ['Cook', recipe.cookTime], ['Total', recipe.totalTime]];
   const facts = [
     ...times.filter(([, minutes]) => minutes > 0).map(([label, minutes]): [string, string] => [label, formatMinutes(minutes)]),
     ...yieldRows(recipe).map(({ label, value }): [string, string] => [label, value]),
   ];
-  const source = getUrlHost(sourceUrl) || (recipe.isPrivate ? 'Private to you' : '');
+  const source = from || (recipe.isPrivate ? 'Private to you' : '');
   const nutrition = NUTRITION.flatMap(([label, key]): Array<[string, string]> => {
     const value = recipe.nutrition?.[key];
     return value ? [[label, value]] : [];
@@ -159,31 +169,29 @@ interface Column {
 }
 
 /** Where everything goes. Drawing and scrolling must agree on it, so both ask here. */
-function layOut(width: number, height: number, { recipe, sourceUrl, notice }: RecipeView) {
-  const back = '\u2190 Cookbook / ';
-  const title = fitText(recipe.name?.trim() || 'Untitled recipe', width - 4 - getWidth(back));
-  // A short notice sits beside the title. A long one gets its own rows, because errors say what to do.
-  const beside = notice && getWidth(notice.message) + getWidth(back) + 20 < width ? fitText(notice.message, width) : '';
-  const noticeRows = notice && !beside ? fitLines(wrapText(notice.message, width - 4), Math.max(3, Math.floor(height / 4)), width - 4) : [];
-  const top = 2 + noticeRows.length + (height >= 16 ? 1 : 0);
-  const panelHeight = Math.max(3, height - top - 2 - (height >= 16 ? 1 : 0));
-
+function layOut(width: number, height: number, { recipe, from, notice }: RecipeView) {
   const total = Math.min(MAX_WIDTH, width - NARROW_MARGIN * 2);
   const x = Math.floor((width - total) / 2);
+  // Below the recipe, so the text that is being read stays where it is.
+  const noticeRows = notice ? fitLines(wrapText(notice.message, total - 6), Math.max(3, Math.floor(height / 4)), total - 6) : [];
+  const space = height >= 16 ? 1 : 0;
+  const top = 2 + space;
+  const panelHeight = Math.max(3, height - top - 2 - Math.max(space, noticeRows.length));
+
   const columns: Column[] = [];
   if (width >= SIDE_BY_SIDE_WIDTH) {
     const left = Math.floor((total - 2) * 0.43);
     const right = total - 2 - left;
-    columns.push({ x, width: left, rows: aboutRows(recipe, sourceUrl, left - 6) });
+    columns.push({ x, width: left, rows: aboutRows(recipe, from, left - 6) });
     columns.push({ x: x + left + 2, width: right, rows: stepRows(recipe, right - 6) });
   } else {
     const inner = Math.max(1, total - 6);
-    columns.push({ x, width: total, rows: [...aboutRows(recipe, sourceUrl, inner), [], ...stepRows(recipe, inner)] });
+    columns.push({ x, width: total, rows: [...aboutRows(recipe, from, inner), [], ...stepRows(recipe, inner)] });
   }
 
   const room = panelHeight - 2;
   const maxOffset = Math.max(0, ...columns.map(({ rows }) => rows.length - room));
-  return { back, title, beside, noticeRows, top, panelHeight, room, columns, maxOffset };
+  return { x, noticeRows, top, panelHeight, room, columns, maxOffset };
 }
 
 export function getScrollRange(width: number, height: number, view: RecipeView): { room: number; maxOffset: number } {
@@ -193,18 +201,23 @@ export function getScrollRange(width: number, height: number, view: RecipeView):
 
 export function drawRecipe(width: number, height: number, mode: ThemeMode, view: RecipeView): Canvas {
   const canvas = new Canvas(width, height);
-  const { back, title, beside, noticeRows, top, panelHeight, room, columns, maxOffset } = layOut(width, height, view);
+  const { x: left, noticeRows, top, panelHeight, room, columns, maxOffset } = layOut(width, height, view);
   const offset = Math.min(view.offset ?? 0, maxOffset);
-  const noticeStyle: TextStyle = { fg: view.notice?.tone === 'error' ? 'error' : 'accent', bold: true };
 
-  const besideX = canvas.width - 2 - getWidth(beside);
+  const back = '\u2190 Cookbook / ';
+  const state = view.recipe.saved ? 'saved' : view.saving ? 'saving' : 'unsaved';
+  const [long, short] = SAVE_STATES[state];
+  const status = [long, short].find((text) => getWidth(back) + 20 + getWidth(text) < width) ?? (width < 24 ? '' : short);
+  const statusX = canvas.width - 2 - getWidth(status);
   canvas.line(2, 1, [
     { text: back.slice(0, 2), fg: 'accent', bold: true },
     { text: back.slice(2), fg: 'muted' },
-    { text: beside ? fitText(title, besideX - 4 - getWidth(back)) : title, bold: true },
+    { text: fitText(view.recipe.name?.trim() || 'Untitled recipe', statusX - 4 - getWidth(back)), bold: true },
   ]);
-  canvas.text(besideX, 1, beside, noticeStyle);
-  noticeRows.forEach((line, index) => canvas.text(2, 2 + index, line, noticeStyle));
+  canvas.text(statusX - 2, 1, `  ${status}`, state === 'saved' ? { fg: 'accent', bold: true } : { fg: 'muted' });
+  noticeRows.forEach((line, index) => {
+    canvas.text(left + 3, top + panelHeight + index, line, { fg: view.notice?.tone === 'error' ? 'error' : 'accent', bold: true });
+  });
 
   for (const { x, width: columnWidth, rows } of columns) {
     // Side by side, the shorter column stops at its end while the other one goes on.
@@ -217,10 +230,10 @@ export function drawRecipe(width: number, height: number, mode: ThemeMode, view:
 
   drawKeys(canvas, [
     ...(maxOffset > 0 ? [['\u2191\u2193', 'scroll'] as KeyHint] : []),
-    ['s', view.recipe.saved ? 'saved' : 'save'],
+    ['esc', 'back'],
+    ...(state === 'unsaved' ? [['s', view.needsSignIn ? 'sign in to save' : 'save'] as KeyHint] : []),
     ['c', 'copy'],
     ['e', 'export'],
-    ['esc', 'back'],
     ['q', 'quit'],
     ...themeHint(mode),
   ]);
@@ -238,11 +251,14 @@ export function RecipeScreen({ width, height, ...view }: Omit<RecipeView, 'offse
 
   useScreenKeys((input, key) => {
     const page = Math.max(1, room - 1);
+    // A held letter can arrive as one piece.
+    const letters = /^(?:k+|j+| +)$/.test(input) ? input : '';
     let step = 0;
-    if (key.upArrow || input === 'k') step = -1;
-    else if (key.downArrow || input === 'j') step = 1;
+    if (key.upArrow) step = -1;
+    else if (key.downArrow) step = 1;
     else if (key.pageUp) step = -page;
-    else if (key.pageDown || input === ' ') step = page;
+    else if (key.pageDown) step = page;
+    else if (letters) step = letters.length * { k: -1, j: 1, ' ': page }[letters[0] as 'k' | 'j' | ' '];
     if (step) setOffset((current) => Math.max(0, Math.min(current + step, maxOffset)));
   });
 

@@ -1,87 +1,10 @@
-import test, { type TestContext } from 'node:test';
+import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { PassThrough } from 'node:stream';
 import chalk from 'chalk';
-import { render } from 'ink';
-import { createElement } from 'react';
-import { App, type AppProps } from '../src/app.js';
-import { ScrapeError, type Recipe } from '../src/services/scraper.js';
-import { startFakeMcpServer } from './support/fake-mcp-server.js';
-
-const API_KEY = `parsely_mcp_v1_${'c'.repeat(16)}_${'d'.repeat(43)}`;
-const [UP, DOWN, ENTER, ESC, CTRL_L, CTRL_C] = ['\u001B[A', '\u001B[B', '\r', '\u001B', '\u000C', '\u0003'];
-
-/** The app on a pretend terminal, against an in-memory cookbook. */
-async function startApp(t: TestContext, { signedIn = true, envKey, before: beforeAnswer, parse, props = {} }: {
-  signedIn?: boolean; envKey?: string; before?: (tool: string) => Promise<number | void>; props?: AppProps;
-  parse?: (url: string) => [status: number, body: object];
-} = {}) {
-  const server = await startFakeMcpServer({ apiKey: API_KEY, before: beforeAnswer, parse });
-  server.addRecipe({ title: 'Banana bread', ingredients: ['3 bananas'] });
-  server.addRecipe({ title: 'Miso salmon', ingredients: ['1 tbsp miso', '2 cloves garlic'], instructions: ['Broil the salmon.', ...Array.from({ length: 40 }, (_, index) => `Rest ${index}.`)] });
-
-  // The UI reads its login from the environment. Keep it away from the real one.
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'parsely-start-'));
-  const env: Record<string, string> = { PARSELY_API_URL: server.baseUrl, PARSELY_DISABLE_KEYCHAIN: '1', XDG_CONFIG_HOME: dir, PARSELY_THEME: 'light' };
-  const before = { ...process.env };
-  delete process.env['PARSELY_API_KEY'];
-  Object.assign(process.env, env, signedIn || envKey ? { PARSELY_API_KEY: envKey ?? API_KEY } : {});
-
-  const stdin = Object.assign(new PassThrough(), { isTTY: true, setRawMode() {}, ref() {}, unref() {} });
-  const stdout = Object.assign(new PassThrough(), { isTTY: true, columns: 96, rows: 27 });
-  let screen = '';
-  let history = '';
-  let onFrame: (() => void) | undefined;
-  stdout.on('data', (chunk) => {
-    // With `debug`, every write is one whole frame.
-    screen = String(chunk).replace(/\u001B\[[\d;]*m/g, '');
-    history += screen;
-    onFrame?.();
-  });
-  const app = render(createElement(App, props), {
-    stdin: stdin as unknown as NodeJS.ReadStream, stdout: stdout as unknown as NodeJS.WriteStream, exitOnCtrlC: false, debug: true, patchConsole: false,
-  });
-  t.after(async () => {
-    app.unmount();
-    for (const name of Object.keys({ ...env, PARSELY_API_KEY: '' })) {
-      if (before[name] === undefined) delete process.env[name];
-      else process.env[name] = before[name];
-    }
-    await server.close();
-    fs.rmSync(dir, { recursive: true, force: true });
-  });
-
-  return {
-    server,
-    dir,
-    history: () => history,
-    screen: () => screen,
-    exited: app.waitUntilExit(),
-    /** Presses a key in the same moment that a screen is drawn. */
-    pressOnSight: (text: RegExp, key: string) => new Promise<void>((resolve) => {
-      onFrame = () => {
-        if (!text.test(screen)) return;
-        onFrame = undefined;
-        stdin.write(key);
-        resolve();
-      };
-      onFrame();
-    }),
-    press: async (...keys: string[]) => {
-      for (const key of keys) {
-        stdin.write(key);
-        await new Promise((resolve) => setTimeout(resolve, 15));
-      }
-    },
-    see: async (text: RegExp) => {
-      for (let waited = 0; !text.test(screen) && waited < 5000; waited += 10) await new Promise((resolve) => setTimeout(resolve, 10));
-      assert.match(screen, text);
-    },
-  };
-}
+import { ScrapeError } from '../src/services/scraper.js';
+import { API_KEY, CTRL_C, CTRL_L, DOWN, ENTER, ESC, later, pause, startApp, UP } from './support/start-app.js';
 
 test('the start screen lists the newest recipes, opens one, and comes back without asking again', async (t) => {
   const { server, press, see } = await startApp(t);
@@ -163,21 +86,6 @@ test('Ctrl+C quits even when it arrives together with other keys', async (t) => 
   await exited;
 });
 
-/** A promise to settle by hand. */
-function later<T = void>() {
-  let resolve!: (value: T) => void;
-  let reject!: (error: Error) => void;
-  const promise = new Promise<T>((onDone, onError) => { resolve = onDone; reject = onError; });
-  return { promise, resolve, reject };
-}
-
-const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
-const soup: Recipe = {
-  name: 'Soup', prepTime: 0, cookTime: 0, totalTime: 0, servings: 2,
-  recipeIngredient: ['1 leek'], recipeInstructions: ['Simmer.'], source: 'browser',
-};
-
 test('going back while a key is checked does not sign in', async (t) => {
   const check = later();
   const { dir, press, see, screen } = await startApp(t, {
@@ -206,34 +114,6 @@ test('a typed link survives signing in, and a cleared one stays away', async (t)
   assert.doesNotMatch(screen(), /missing/);
   await press('soup.md', CTRL_L, ESC);
   await see(/Get recipe from soup\.md/);
-});
-
-test('a save that ends after going back adds the recipe to the list and leaves other recipes alone', async (t) => {
-  const save = later<{ isPrivate: boolean }>();
-  const { server, press, see, screen } = await startApp(t, { props: { initialRecipe: soup, onSaveRecipe: () => save.promise } });
-  await see(/1 leek/);
-  await press('s');
-  await see(/Saving to Parsely/);
-  await press(ESC);
-  await see(/Recent[^]*Miso salmon/);
-  await press(ENTER);
-  await see(/Broil the salmon/);
-  save.resolve({ isPrivate: false });
-  await pause(50);
-  assert.doesNotMatch(screen(), /Saved to your/);
-  server.addRecipe({ title: 'Soup' });
-  await press(ESC);
-  await see(/Recent[^]*Soup[^]*Miso salmon/);
-});
-
-test('a save that fails after going back is reported on the start screen', async (t) => {
-  const save = later<{ isPrivate: boolean }>();
-  const { press, see } = await startApp(t, { props: { initialRecipe: soup, onSaveRecipe: () => save.promise } });
-  await see(/1 leek/);
-  await press('s', ESC);
-  await see(/Recent/);
-  save.reject(new Error('Your cookbook is full.'));
-  await see(/Soup was not saved\. Your cookbook is full\./);
 });
 
 test('a list that did not load can be asked for again, and does not spoil searches', async (t) => {
@@ -267,8 +147,8 @@ test('a search is sent once, also after a recipe was opened, and never when it i
   await see(/In your cookbook[^]*Miso salmon/);
   await press(ENTER);
   await see(/Broil/);
-  await press(ESC, 'garlic');
-  await see(/In your cookbook[^]*Miso salmon/);
+  await press(ESC);
+  await see(/garlic[^]*In your cookbook[^]*Miso salmon/);
   await press(ESC, '1 cup flour and 2 eggs '.repeat(12));
   await see(/too long to search for/);
   await pause(400);
@@ -359,4 +239,113 @@ test('too many recipes at once shows what the server says, without tips', async 
   await press('https://kitchen.example.com/soup', ENTER);
   await see(/Try again in 10 minutes/);
   assert.doesNotMatch(screen(), /\u2022/);
+});
+
+test('coming back finds the search and the place in the list again', async (t) => {
+  const { server, press, see } = await startApp(t);
+  for (let index = 1; index <= 9; index += 1) server.addRecipe({ title: `Pie ${index}`, ingredients: ['suet'] });
+  await see(/1\/11/);
+  await press('suet');
+  await see(/In your cookbook[^]*1\/9[^]*Pie 1/);
+  await press(DOWN, DOWN, ENTER);
+  await see(/Cookbook \/ Pie 3/);
+  await press(ESC);
+  await see(/suet[^]*In your cookbook[^]*3\/9/);
+  await press(ENTER);
+  await see(/Cookbook \/ Pie 3/);
+  assert.equal(server.calls.filter((name) => name === 'parsely_search_recipes').length, 1);
+});
+
+test('the marked recipe stays marked when the results of the search arrive', async (t) => {
+  const { server, press, see, screen } = await startApp(t);
+  await see(/Miso salmon/);
+  await press('ba');
+  await see(/Banana bread/);
+  // Only the server knows that this one has bacon in it, and it lists it first.
+  const old = { ...server.recipes.get('rec_2')!, title: 'Old pie', ingredients: ['bacon'] };
+  server.recipes.delete('rec_1');
+  server.recipes.set('rec_2', old);
+  server.addRecipe({ recipeId: 'rec_1', title: 'Banana bread', ingredients: ['3 bananas'] });
+  await see(/Old pie[^]*Banana bread/);
+  await press(ENTER);
+  await see(/Cookbook \//);
+  assert.match(screen(), /Cookbook \/ Banana bread/);
+});
+
+test('a failed search says so and runs again with Enter', async (t) => {
+  let down = true;
+  const { press, see } = await startApp(t, { before: async (tool) => (down && tool === 'parsely_search_recipes' ? 503 : undefined) });
+  await see(/Miso salmon/);
+  await press('miso');
+  await see(/Miso salmon[^]*Only recent recipes\. The search failed\./);
+  await press(ESC, 'garlic');
+  await see(/temporarily unavailable[^]*enter try again/);
+  down = false;
+  await press(ENTER);
+  await see(/In your cookbook[^]*Miso salmon/);
+});
+
+test('a recipe removed elsewhere is said to be gone, and leaves the list', async (t) => {
+  const { server, press, see, screen } = await startApp(t);
+  await see(/Miso salmon/);
+  server.recipes.delete('rec_2');
+  await press(ENTER);
+  await see(/no longer in your cookbook/);
+  assert.doesNotMatch(screen(), /try again/);
+  await press(ESC);
+  await see(/Recent\s+(?:> )?Banana bread/);
+});
+
+test('arrow keys and letters that arrive together all count', async (t) => {
+  const { server, press, see, screen } = await startApp(t);
+  for (let index = 1; index <= 8; index += 1) server.addRecipe({ title: `Pie ${index}` });
+  await see(/1\/10/);
+  await press(DOWN.repeat(9));
+  await see(/10\/10/);
+  await press(UP + ENTER);
+  await see(/Broil the salmon/);
+  await press('jjj');
+  await see(/Rest 0\./);
+  assert.doesNotMatch(screen(), /Broil/);
+  await press('kkk');
+  await see(/Broil/);
+  await press(DOWN.repeat(3));
+  await pause(50);
+  assert.doesNotMatch(screen(), /Broil/);
+});
+
+test('a dragged file is read, also when its name has a space', async (t) => {
+  const { dir, press, see } = await startApp(t, { signedIn: false });
+  const file = path.join(dir, 'my soup.html');
+  fs.writeFileSync(file, `<script type="application/ld+json">${JSON.stringify({
+    '@type': 'Recipe', name: 'Card soup', recipeIngredient: ['1 leek'], recipeInstructions: ['Simmer.'],
+  })}</script>`);
+  await see(/Not signed in/);
+  await press(`${file.replace(' ', '\\ ')} `);
+  await see(/Get recipe from my soup\.html/);
+  await press(ENTER);
+  await see(/Cookbook \/ Card soup[^]*1 leek/);
+});
+
+test('a file that cannot be read gets no tips about web pages', async (t) => {
+  const { dir, press, see, screen } = await startApp(t);
+  fs.writeFileSync(path.join(dir, 'notes.html'), '<p>Nothing</p>');
+  await see(/Miso salmon/);
+  await press(path.join(dir, 'notes.html'), ENTER);
+  await see(/Could not get this recipe[^]*Could not find a recipe/);
+  assert.doesNotMatch(screen(), /link/);
+});
+
+test('an app that starts with a link knows who is signed in', async (t) => {
+  const { see } = await startApp(t, { props: { initialUrl: 'https://kitchen.example.com/soup', scrapeLocalUrl: readNothing } });
+  await see(/Signed in[^]*Could not get this recipe/);
+});
+
+test('a file that needs an account says how to sign in with the keys here', async (t) => {
+  const { dir, press, see, screen } = await startApp(t, { signedIn: false });
+  fs.writeFileSync(path.join(dir, 'soup.md'), '# Soup');
+  await see(/Not signed in/);
+  await press(path.join(dir, 'soup.md'), ENTER);
+  await see(/requires a Parsely\s+account\.\s+Press esc, then ctrl\+l/);
+  assert.doesNotMatch(screen(), /parsely login/);
 });

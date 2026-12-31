@@ -22,7 +22,7 @@ export function drawLoading(
   const below = drawMessage(canvas, y, [`${spinner} ${view.title}`]);
   const detail = sanitizeTerminalText(view.detail ?? '');
   canvas.center(below + 1, fitText(detail, canvas.width - 4), { fg: 'muted' });
-  drawKeys(canvas, [['esc', 'back'], ...themeHint(mode), ['ctrl+c', 'exit']]);
+  drawKeys(canvas, [['esc', 'back'], ['ctrl+c', 'exit'], ...themeHint(mode)]);
   return canvas;
 }
 
