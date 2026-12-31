@@ -384,6 +384,17 @@ test('a big saved web page is read here, and only the recipe is sent', async (t)
   assert.equal(server.parses.length, count, 'nothing is sent when it is not to be saved');
 });
 
+test('a link that leads to another page is saved with the address of that page', async (t) => {
+  const { server, account, read } = await setUp(t);
+  const here = { ...pie, originalUrl: LINK };
+  const saved = await read('https://short.example.com/x', here, { save: 'auto' });
+  assert.equal(server.recipes.get(saved.recipeId!)?.sourceUrl, LINK);
+
+  const { recipe, classified } = await read('https://short.example.com/x', here);
+  await saveDisplayedRecipe({ recipe, classified }, account);
+  assert.equal(server.recipes.size, 1);
+});
+
 test('Parsely counts the same servings as this computer', async (t) => {
   const { server, dir, read } = await setUp(t);
   for (const [recipeYield, servings, yieldText] of [

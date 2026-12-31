@@ -352,9 +352,11 @@ function decodePage(body: Buffer, contentType: string): string {
   }
 }
 
+/** Reads a page, and names it by its own address: many links are short ones that lead elsewhere. */
 async function readPage(html: string, pageUrl: string, signal: AbortSignal): Promise<Recipe | null> {
   try {
-    return await readRecipeInPage(html, pageUrl, signal);
+    const recipe = await readRecipeInPage(html, pageUrl, signal);
+    return recipe && { ...recipe, originalUrl: normalizeRecipeUrl(pageUrl) ?? undefined };
   } catch (error) {
     if (signal.aborted) throw error;
     throw new ScrapeError('This page could not be read.', 'unreadable');
@@ -433,6 +435,8 @@ async function readWithChrome(
   let proxy: BrowserProxy | undefined;
   let refusedAddress: ScrapeError | undefined;
   let status = 0;
+  // Not page.url(), which the page can change without going anywhere.
+  let address = url;
 
   try {
     proxy = await startBrowserProxy(timedSignal);
@@ -458,7 +462,10 @@ async function readWithChrome(
     page.on('dialog', (dialog) => { dialog.dismiss().catch(() => undefined); });
     page.on('response', (response) => {
       const request = response.request();
-      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) status = response.status();
+      if (request.isNavigationRequest() && request.frame() === page.mainFrame()) {
+        status = response.status();
+        address = response.url();
+      }
     });
 
     // The proxy keeps every connection off the local network. This check covers
@@ -491,7 +498,7 @@ async function readWithChrome(
         // The page is on its way to another one, as after a browser check.
         if (!browser?.connected || !/context|navigat/i.test(errorText(error))) throw error;
       }
-      recipe = await readPage(html, page.url(), timedSignal);
+      recipe = await readPage(html, address, timedSignal);
       return recipe !== null && isComplete(recipe);
     };
 

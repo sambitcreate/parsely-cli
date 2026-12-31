@@ -51,7 +51,7 @@ function fakeChrome(t: TestContext, script: string): () => Promise<string> {
 
 test('a page with a complete recipe is read from the download, without Chrome', async (t) => {
   const paths = await serveSite(t, (request, response) => {
-    if (request.url === '/soup') response.writeHead(302, { location: '/recipes/soup/' }).end();
+    if (request.url === '/soup') response.writeHead(302, { location: '/recipes/soup/?utm_source=short' }).end();
     else response.end(block({ ...SOUP, image: 'soup.jpg' }));
   });
   const { recipe, messages } = await read(async () => '/nonexistent/chrome');
@@ -59,7 +59,8 @@ test('a page with a complete recipe is read from the download, without Chrome', 
   assert.equal(recipe.name, 'Soup');
   assert.equal(recipe.imageUrl, 'http://recipes.example.com/recipes/soup/soup.jpg');
   assert.deepEqual(messages, ['Downloading the page…']);
-  assert.deepEqual(paths, ['/soup', '/recipes/soup/']);
+  assert.deepEqual(paths, ['/soup', '/recipes/soup/?utm_source=short']);
+  assert.equal(recipe.originalUrl, 'http://recipes.example.com/recipes/soup/', 'a short link is saved as the page it leads to');
 });
 
 test('a page in an older character set keeps its fractions', async (t) => {
@@ -211,7 +212,7 @@ test('Chrome reads what the download cannot', async (t) => {
   let page = (_visit: number): { status?: number; body: string } => ({ body: '' });
   await serveSite(t, (request, response) => {
     if (request.url !== '/soup') {
-      response.end();
+      response.end(request.url?.startsWith('/moved') ? latePage() : '');
       return;
     }
     visits += 1;
@@ -228,8 +229,12 @@ test('Chrome reads what the download cannot', async (t) => {
     'Downloading the page…', 'Opening the page in Chrome…',
   ]);
 
-  serve(() => ({ body: latePage("alert('Join us'); confirm('Really?');") }));
-  assert.equal((await read(findChrome)).recipe.name, 'Soup');
+  // The address after a browser check has a token in it.
+  serve(() => ({ body: '<script>location.href = "/moved?__cf_chl_tk=abc"</script>' }));
+  assert.equal((await read(findChrome)).recipe.originalUrl, 'http://recipes.example.com/moved');
+
+  serve(() => ({ body: latePage("history.pushState(null, '', '/elsewhere'); alert('Join us'); confirm('Really?');") }));
+  assert.equal((await read(findChrome)).recipe.originalUrl, PAGE);
 
   // A check answers 403, then lets the browser through.
   const check = `<title>Checking your browser...</title><script>setTimeout(() => location.reload(), 800);</script>`;

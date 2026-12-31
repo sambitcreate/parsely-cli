@@ -77,7 +77,7 @@ async function readLink(url: string, options: ParsePipelineOptions): Promise<Loc
     const recipe = await (options.scrapeLocalUrl ?? scrapeRecipe)(
       url, (message) => options.onStatus?.(message), options.signal,
     );
-    return checkRecipe({ ...recipe, originalUrl: url });
+    return checkRecipe({ ...recipe, originalUrl: recipe.originalUrl ?? url });
   } catch (error) {
     if (!(error instanceof ScrapeError) || error.reason === 'invalid-link' || error.reason === 'blocked') throw error;
     return { problem: error.message, error };
@@ -233,7 +233,7 @@ export async function resolveAndParseRecipe(
     if (!client || !save) return readHere(recipe, warning);
     onStatus?.('Saving to your Parsely cookbook…');
     try {
-      return fromParsely(await upload(client, recipe, url, { folderId, onWait }));
+      return fromParsely(await upload(client, recipe, url && recipe.originalUrl, { folderId, onWait }));
     } catch (error) {
       if (save === true) throw error;
       saveError = error;
@@ -286,7 +286,7 @@ export async function saveDisplayedRecipe(
   }
   const { recipe, classified, sourceUrl } = context;
   const folderId = options.folder ? await client.resolveFolderId(options.folder, options.signal) : undefined;
-  const link = classified ? (classified.type === 'url' ? classified.url : undefined) : sourceUrl;
+  const link = classified ? (classified.type === 'url' ? recipe.originalUrl ?? classified.url : undefined) : sourceUrl;
   const url = link && /^https?:\/\//i.test(link) ? link : undefined;
   const { recipeId, isPrivate } = await upload(client, recipe, url, { folderId });
   return { recipeId, isPrivate };

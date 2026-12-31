@@ -98,7 +98,7 @@ function unwrapLink(url: string): string | null {
 
 /** Only parameters that never change the page. Others, such as `ref` or `si`, can. */
 const TRACKING_PARAM =
-  /^(?:utm_\w+|fbclid|gclid|gbraid|wbraid|dclid|msclkid|yclid|ttclid|twclid|igshid|igsh|mibextid|mc_cid|mc_eid|srsltid|_hsenc|_hsmi)(?:=|$)/i;
+  /^(?:utm_\w+|fbclid|gclid|gbraid|wbraid|dclid|msclkid|yclid|ttclid|twclid|igshid|igsh|mibextid|mc_cid|mc_eid|srsltid|_hsenc|_hsmi|__cf_chl_\w+)(?:=|$)/i;
 
 function stripTracking(url: string): string {
   const [address = '', ...fragment] = url.split('#');
