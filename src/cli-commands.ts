@@ -382,10 +382,5 @@ export async function runCliCommand(
     writeLine(stderr, `Warning: ${result.warning}`);
   }
 
-  if (command.save && !result.saved) {
-    writeLine(stderr, 'The recipe was parsed but not saved.');
-    return { exitCode: 1 };
-  }
-
   return {};
 }
