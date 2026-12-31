@@ -15,7 +15,7 @@ import { formatRecipeListMarkdown, formatRecipeMarkdown, fromMcpRecipeDetail } f
 import { cookbookRecipeJson, cookbookSummaryJson, readRecipeJson } from './services/recipe-json.js';
 import type { Recipe, scrapeRecipe } from './services/scraper.js';
 import { shouldBypassInteractiveTui, type CliCommand } from './utils/cli-args.js';
-import { EXIT_CODES, notSignedIn } from './utils/errors.js';
+import { CliError, EXIT_CODES, notSignedIn } from './utils/errors.js';
 import { resolveUserPath } from './utils/input.js';
 import { apiKeysPageUrl, openInBrowser } from './utils/open-url.js';
 
@@ -170,7 +170,7 @@ export async function runCliCommand(
     const rawKey = await (options.promptForSecret?.(promptText) ?? defaultPromptForSecret(promptText, stdin, stderr, stdinIsTTY));
 
     if (!rawKey) {
-      throw new Error(`No API key provided. Create one at ${keysPage}`);
+      throw new CliError(`No API key provided. Create one at ${keysPage}`, EXIT_CODES.usage);
     }
 
     const { saved, ...access } = await signIn(rawKey, {
