@@ -235,7 +235,7 @@ test('a read-only key, a rejected key, and no key are told apart from an older s
   ]) {
     const refused = await readOnly.cli(args);
     assert.equal(refused.code, 3, args.join(' '));
-    assert.match(refused.err, /This API key is read-only/);
+    assert.match(refused.err, /^This key is read only\. Create one with Full access to save recipes\.$/);
     assert.equal(refused.out, '');
   }
   assert.equal((await readOnly.cli(['folders'])).code, 0);
