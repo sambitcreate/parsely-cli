@@ -203,6 +203,13 @@ export async function runCookbookCommand(
     case 'edit': {
       const { recipeId } = command;
       const input = await readFields(editInputSchema, command, io);
+      // What a link or a file gives has no revision, and does not know the personal notes of the saved copy.
+      if (input.revision === null) {
+        throw new CliError(
+          `The "revision" in --input is null, so this is not the saved recipe. Run \`parsely get ${recipeId} --json\` and change that.`,
+          EXIT_CODES.usage,
+        );
+      }
       let before: CookbookRecipeDetail | undefined;
       let changes: EditRecipeInput;
       if (command.input === undefined) {
@@ -212,7 +219,7 @@ export async function runCookbookCommand(
         before = (await client.getRecipe(recipeId)).recipe;
         changes = findChanges(input, cookbookRecipeJson(before));
       }
-      const { revision, ...edits } = { ...changes, revision: input.revision ?? undefined };
+      const { revision, ...edits } = { ...changes, revision: input.revision };
       const isEmpty = Object.keys(edits).length === 0;
       if (isEmpty && !before) {
         throw new CliError('Nothing to change. Pass a field such as --title, or --input <file>.', EXIT_CODES.usage);

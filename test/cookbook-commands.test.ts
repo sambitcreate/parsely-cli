@@ -109,6 +109,20 @@ test('get, edit and conflict: a list edit needs the current revision and never o
   assert.deepEqual(server.recipes.get(recipeId)?.instructions, ['Chop.']);
 });
 
+test('edit refuses what reading a link printed, which does not know the saved notes', async (t) => {
+  const { server, cli } = await setup(t);
+  const here: Recipe = {
+    name: 'Soup', prepTime: 0, cookTime: 0, totalTime: 0, servings: 2, recipeIngredient: ['1 leek'], recipeInstructions: ['Boil.'], source: 'browser',
+  };
+  const read = JSON.parse((await cli(['https://example.com/soup', '--json'], { here })).out);
+  server.recipes.get(read.recipeId)!.personalNotes = 'Less salt';
+  const edited = await cli(['edit', read.recipeId, '--input', '-', '--json'], { stdin: JSON.stringify({ ...read, title: 'Leek soup' }) });
+  assert.equal(edited.code, 2);
+  assert.match(edited.err, new RegExp(`parsely get ${read.recipeId} --json`));
+  assert.equal(server.recipes.get(read.recipeId)?.personalNotes, 'Less salt');
+  assert.equal(server.recipes.get(read.recipeId)?.title, 'Soup');
+});
+
 test('edit clears a field with an empty value', async (t) => {
   const { server, cli } = await setup(t);
   const { recipeId } = server.addRecipe({ title: 'Soup', description: 'Old' });
