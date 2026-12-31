@@ -23,13 +23,22 @@ export function connect(options: AccountOptions & { apiUrl?: string } = {}): Par
   });
 }
 
-interface SignedIn {
-  connection: ConnectionStatusResult;
-  saved: ReturnType<typeof saveCredentials>;
+export interface KeyAccess {
   /** A read-only key cannot save recipes. */
   readOnly: boolean;
   /** When the key stops working, if the server says so. */
   expiresAt?: Date;
+}
+
+export function readAccess({ access, expiresAt }: ConnectionStatusResult): KeyAccess {
+  return {
+    readOnly: access !== 'cookbook-read-write',
+    expiresAt: expiresAt === undefined ? undefined : new Date(expiresAt),
+  };
+}
+
+interface SignedIn extends KeyAccess {
+  saved: ReturnType<typeof saveCredentials>;
 }
 
 /** Checks the key with the server, and stores it only when it works. */
@@ -49,10 +58,5 @@ export async function signIn(
     baseUrl === DEFAULT_PARSELY_API_URL ? undefined : baseUrl,
     credentialOptions,
   );
-  return {
-    connection,
-    saved,
-    readOnly: connection.access !== 'cookbook-read-write',
-    expiresAt: connection.expiresAt === undefined ? undefined : new Date(connection.expiresAt),
-  };
+  return { saved, ...readAccess(connection) };
 }

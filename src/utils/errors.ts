@@ -11,11 +11,20 @@ export const EXIT_CODES = {
   temporary: 6,
 } as const;
 
+/** What went wrong, in JSON errors. Scripts rely on these names, which `parsely guide` lists. */
+export type ErrorCode =
+  | 'error' | 'no_recipe' | 'usage' | 'not_signed_in' | 'key_rejected' | 'read_only'
+  | 'not_found' | 'conflict' | 'rate_limited' | 'unavailable';
+
 export class CliError extends Error {
-  constructor(message: string, readonly exitCode: number) {
+  constructor(message: string, readonly exitCode: number, readonly code?: ErrorCode) {
     super(message);
     this.name = 'CliError';
   }
+}
+
+export function notSignedIn(message = 'You are not signed in.'): CliError {
+  return new CliError(`${message} Run \`parsely login\` or set PARSELY_API_KEY.`, EXIT_CODES.auth, 'not_signed_in');
 }
 
 export const SIGN_IN_ADVICE = 'Sign in with `parsely login`, and Parsely can read more pages.';
@@ -50,7 +59,7 @@ export class ReadingError extends CliError {
         ? ['Chrome or Chromium was not found on this computer, and some pages can only be read with it.']
         : []),
       ...(signedOut ? [SIGN_IN_ADVICE] : []),
-    ].join(' '), exitCodeForError(cause));
+    ].join(' '), exitCodeForError(cause), noRecipe ? 'no_recipe' : undefined);
     this.name = 'ReadingError';
     this.noRecipe = noRecipe;
     this.chromeMissing = chromeMissing;
@@ -94,6 +103,36 @@ export function exitCodeForError(error: unknown): number {
     if (error.code === 'conflict') return EXIT_CODES.conflict;
   }
   return EXIT_CODES.error;
+}
+
+const CODE_BY_EXIT: Record<number, ErrorCode> = {
+  [EXIT_CODES.usage]: 'usage',
+  [EXIT_CODES.auth]: 'key_rejected',
+  [EXIT_CODES.notFound]: 'not_found',
+  [EXIT_CODES.conflict]: 'conflict',
+  [EXIT_CODES.temporary]: 'unavailable',
+};
+
+/** An error in the form that scripts read. */
+export function describeError(error: unknown): {
+  code: ErrorCode; message: string; exitCode: number; retryAfterSeconds?: number;
+} {
+  const exitCode = exitCodeForError(error);
+  const message = error instanceof Error ? sanitizeTerminalText(error.message) : 'Unexpected error';
+  const ownCode = error instanceof CliError ? error.code : undefined;
+  // What Parsely answered can be behind an error about a page.
+  const answer = [error, (error as Error | undefined)?.cause].find((item) => item instanceof ParselyApiError);
+  const code = ownCode
+    ?? (answer?.status === 429 || answer?.code === 'rate_limited' ? 'rate_limited' : undefined)
+    ?? (answer?.code === 'read_only' || answer?.code === 'insufficient_scope' ? 'read_only' : undefined)
+    ?? CODE_BY_EXIT[exitCode]
+    ?? 'error';
+  return {
+    code,
+    message,
+    exitCode,
+    ...(answer?.retryAfterSeconds === undefined ? {} : { retryAfterSeconds: answer.retryAfterSeconds }),
+  };
 }
 
 export function inWords(seconds: number): string {

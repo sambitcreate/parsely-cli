@@ -491,7 +491,6 @@ test('only a HowToSection makes a step section', () => {
     'Bake it: Bake for an hour.',
     'Serve it: Slice.',
   ]);
-  assert.deepEqual(recipe?.instructionSections, ['Dough']);
 });
 
 const recipeFrom = (fields: object) => extractRecipeFromHtml(

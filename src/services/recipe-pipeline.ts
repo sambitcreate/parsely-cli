@@ -6,7 +6,7 @@ import { fromEphemeralRecipe, ingredientRows, instructionRows } from './recipe-f
 import { recipePage } from './recipe-page.js';
 import { extractRecipeFromHtml, scrapeRecipe, ScrapeError, type Recipe, type ScrapeFailure } from './scraper.js';
 import {
-  CliError, exitCodeForError, EXIT_CODES, inWords, ParselyApiError, ReadingError, SIGN_IN_ADVICE,
+  exitCodeForError, EXIT_CODES, inWords, notSignedIn, ParselyApiError, ReadingError, SIGN_IN_ADVICE,
 } from '../utils/errors.js';
 import {
   classifyRecipeInput,
@@ -87,7 +87,7 @@ function readFileHere({ kind, content }: MultimodalParsePayload): LocalReading {
 }
 
 function notSavedWarning(error: unknown): string {
-  const message = error instanceof Error ? error.message : NOT_SAVED;
+  const message = (error instanceof Error && error.message) || NOT_SAVED;
   const answerLost = error instanceof ParselyApiError && (error.code === 'timeout' || error.code === 'unreadable');
   return answerLost
     ? `This may not be saved. ${message} Saving it again does not make a second copy.`
@@ -126,7 +126,7 @@ async function readByParsely(
 ): Promise<CloudParseResult> {
   try {
     const result = await read(save !== false);
-    return save && !result.saved ? { ...result, warning: result.warning ?? NOT_SAVED } : result;
+    return save === 'auto' && !result.saved ? { ...result, warning: notSavedWarning(new Error(result.warning)) } : result;
   } catch (error) {
     if (save !== 'auto' || !isOnlyAboutSaving(error)) throw error;
     return { ...await read(false), warning: notSavedWarning(error) };
@@ -156,10 +156,7 @@ export async function resolveAndParseRecipe(
   let save = options.save ?? false;
   const client = connect(options);
   if (save === true && !client) {
-    throw new CliError(
-      'Saving to your Parsely cookbook requires authentication. Run `parsely login` or set PARSELY_API_KEY.',
-      EXIT_CODES.auth,
-    );
+    throw notSignedIn('Saving to your cookbook needs an account.');
   }
 
   // First the folder, so a wrong name fails before anything is saved.
@@ -178,8 +175,8 @@ export async function resolveAndParseRecipe(
     }
   }
 
-  const url = classified.type === 'url' ? classified.url : undefined;
   const payload = classified.type === 'url' ? undefined : await readLocalInputPayload(classified, options.stdin);
+  const url = classified.type === 'url' ? classified.url : undefined;
   const reading = payload ? readFileHere(payload) : await readLink(url!, options);
   const { recipe, problem } = reading;
   signal?.throwIfAborted();
@@ -187,6 +184,8 @@ export async function resolveAndParseRecipe(
   const onWait = (seconds: number) => {
     onStatus?.(`Parsely is busy. Trying again in ${inWords(seconds)}…`);
   };
+  /** For a recipe that is not complete enough to save. */
+  const incomplete = (reason: string) => (save ? `Not saved. ${reason}` : reason);
   const readHere = (localRecipe: Recipe, note: string | undefined): ParsePipelineResult => ({
     recipe: localRecipe, classified, saved: false, isPrivate: Boolean(payload), warning: note,
   });
@@ -194,7 +193,7 @@ export async function resolveAndParseRecipe(
     recipe: fromEphemeralRecipe(result.recipe, result),
     classified,
     saved: result.saved,
-    recipeId: result.recipeId,
+    recipeId: result.saved ? result.recipeId : undefined,
     folderId: result.folderId,
     isPrivate: result.isPrivate,
     warning: warning ?? result.warning,
@@ -213,22 +212,19 @@ export async function resolveAndParseRecipe(
   }
 
   if (!client) {
-    if (recipe) return readHere(recipe, `${problem} ${SIGN_IN_ADVICE}`);
+    if (recipe) return readHere(recipe, incomplete(`${problem} ${SIGN_IN_ADVICE}`));
     if (reading.error) {
       const { message, reason, chromeMissing } = reading.error;
       throw new ReadingError(
         message, { noRecipe: reason === 'no-recipe', chromeMissing, signedOut: !DEAD_LINKS.includes(reason) }, reading.error,
       );
     }
-    throw new CliError(
-      'Local file, image, PDF, and stdin parsing requires a Parsely account. Run `parsely login` or set PARSELY_API_KEY.',
-      EXIT_CODES.auth,
-    );
+    throw notSignedIn('Only Parsely can read this, which needs an account.');
   }
 
   if (problem && payload && Buffer.byteLength(payload.content) > MAX_LOCAL_TEXT_BYTES) {
     const tooLarge = `This file has no complete recipe data, and Parsely cannot read files over ${MAX_LOCAL_TEXT_BYTES / 1024} KB.`;
-    if (recipe && save !== true) return readHere(recipe, tooLarge);
+    if (recipe && save !== true) return readHere(recipe, incomplete(tooLarge));
     throw new Error(tooLarge);
   }
 
@@ -242,7 +238,7 @@ export async function resolveAndParseRecipe(
   } catch (error) {
     if (signal?.aborted || !(error instanceof ParselyApiError) || isOnlyAboutSaving(error)) throw error;
     if (recipe && save !== true && exitCodeForError(error) === EXIT_CODES.temporary) {
-      return readHere(recipe, `${problem} Parsely could not read the rest: ${error.message}`);
+      return readHere(recipe, incomplete(`${problem} Parsely could not read the rest: ${error.message}`));
     }
     throw combineErrors(reading, error);
   }
@@ -256,10 +252,7 @@ export async function saveDisplayedRecipe(
 ): Promise<{ recipeId?: string; isPrivate: boolean }> {
   const client = connect(options);
   if (!client) {
-    throw new CliError(
-      'Not logged in. Run `parsely login` or set PARSELY_API_KEY to save recipes.',
-      EXIT_CODES.auth,
-    );
+    throw notSignedIn();
   }
   const { recipe, classified, sourceUrl } = context;
   const folderId = options.folder ? await client.resolveFolderId(options.folder, options.signal) : undefined;

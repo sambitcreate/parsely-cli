@@ -1,7 +1,6 @@
 import { createRequire } from 'node:module';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { DEFAULT_PARSELY_API_URL, isValidParselyApiKey } from './credentials.js';
-import type { CreateRecipeInput, EditRecipeInput } from '../cookbook-commands.js';
 import { CliError, EXIT_CODES, ParselyApiError, withWait } from '../utils/errors.js';
 import { sanitizeJsonStrings } from '../utils/helpers.js';
 
@@ -50,8 +49,6 @@ export interface EphemeralRecipePayload {
   yieldText?: string | null;
   yieldQuantity?: number | null;
   yieldUnit?: string | null;
-  ingredientSections?: string[];
-  instructionSections?: string[];
   video?: {
     name?: string | null;
     description?: string | null;
@@ -102,11 +99,36 @@ export interface CookbookRecipeDetail extends CookbookRecipeSummary {
   yieldText?: string | null;
   yieldQuantity?: number | null;
   yieldUnit?: string | null;
-  ingredientSections?: string[];
-  instructionSections?: string[];
   video?: EphemeralRecipePayload['video'];
   truncated: boolean;
   revision: string;
+}
+
+/** The fields that `parsely_edit_recipe` takes. */
+export interface EditRecipeInput {
+  title?: string;
+  description?: string;
+  notes?: string;
+  personalNotes?: string;
+  servings?: number;
+  ingredients?: string[];
+  instructions?: string[];
+  expectedRevision?: string;
+}
+
+/** The fields that `parsely_create_recipe` takes. */
+export interface CreateRecipeInput {
+  title: string;
+  description?: string;
+  servings?: number;
+  prepTimeMinutes?: number;
+  cookTimeMinutes?: number;
+  totalTimeMinutes?: number;
+  ingredients: string[];
+  instructions: string[];
+  tags?: string[];
+  sourceNotes?: string;
+  folderId?: string;
 }
 
 export interface CookbookFolderSummary {
@@ -217,6 +239,23 @@ async function retryOnce<T>(
     onWait?.(seconds);
     await sleep(seconds * 1000, undefined, { signal });
     return await request();
+  }
+}
+
+const INVALID_INPUT = 'The cookbook tool input is invalid.';
+
+/** Parsely calls an ID that it cannot read invalid, and not unknown. */
+async function onRecipe<T>(recipeId: string, request: Promise<T>): Promise<T> {
+  try {
+    return await request;
+  } catch (error) {
+    if (!(error instanceof ParselyApiError) || error.status === 404) throw error;
+    if (error.code !== 'not_found' && error.message !== INVALID_INPUT) throw error;
+    throw new ParselyApiError(
+      `No recipe with the ID "${recipeId}" in your cookbook. Find IDs with \`parsely list\` or \`parsely search\`.`,
+      400,
+      'not_found',
+    );
   }
 }
 
@@ -421,7 +460,7 @@ export class ParselyClient {
       if (details) {
         throw new ParselyApiError(`Parsely did not accept this input: ${details}`, 400, 'invalid_request');
       }
-      if (error.message === 'The cookbook tool input is invalid.') {
+      if (error.message === INVALID_INPUT) {
         throw new ParselyApiError(invalidMessage, error.status, error.code);
       }
       throw error;
@@ -482,7 +521,7 @@ export class ParselyClient {
   }
 
   async getRecipe(recipeId: string, signal?: AbortSignal): Promise<{ recipe: CookbookRecipeDetail }> {
-    return await this.callReadTool('parsely_get_recipe', { recipeId }, signal);
+    return await onRecipe(recipeId, this.callReadTool('parsely_get_recipe', { recipeId }, signal));
   }
 
   async listFolders(
@@ -554,7 +593,9 @@ export class ParselyClient {
     input: EditRecipeInput,
   ): Promise<{ recipe: CookbookRecipeDetail; changed: boolean }> {
     try {
-      return await this.callWriteTool('parsely_edit_recipe', { recipeId, ...input }, INVALID_RECIPE_INPUT);
+      return await onRecipe(
+        recipeId, this.callWriteTool('parsely_edit_recipe', { recipeId, ...input }, INVALID_RECIPE_INPUT),
+      );
     } catch (error) {
       if (error instanceof ParselyApiError && error.code === 'conflict') {
         throw new ParselyApiError(
@@ -596,7 +637,7 @@ export class ParselyClient {
   }
 
   async removeRecipe(recipeId: string): Promise<{ recipeId: string; title: string; removed: true }> {
-    return await this.callWriteTool('parsely_remove_recipe', { recipeId }, INVALID_RECIPE_INPUT);
+    return await onRecipe(recipeId, this.callWriteTool('parsely_remove_recipe', { recipeId }, INVALID_INPUT));
   }
 
   async updateRecipe(
@@ -607,8 +648,10 @@ export class ParselyClient {
       isPinned?: boolean;
     },
     signal?: AbortSignal,
-  ): Promise<{ recipeId: string; folderId: string | null; changed: boolean }> {
-    return await this.callWriteTool('parsely_update_recipe', { recipeId, ...patch }, INVALID_RECIPE_INPUT, signal);
+  ): Promise<{ recipeId: string; folderId: string | null; isFavorite: boolean; isPinned: boolean; changed: boolean }> {
+    return await onRecipe(
+      recipeId, this.callWriteTool('parsely_update_recipe', { recipeId, ...patch }, INVALID_INPUT, signal),
+    );
   }
 
   /** Sends a request to read a recipe. Asking twice is safe: Parsely updates the copy it saved before. */

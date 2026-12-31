@@ -4,7 +4,8 @@ import { basename, extname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Readable } from 'node:stream';
 import { normalizeRecipeUrl } from './helpers.js';
-import { isValidParselyApiKey } from '../services/credentials.js';
+import { CliError, EXIT_CODES } from './errors.js';
+import { PARSELY_API_KEY_PREFIX } from '../services/credentials.js';
 import type { MultimodalKind, MultimodalParsePayload } from '../services/parsely-client.js';
 
 export const MAX_LOCAL_TEXT_BYTES = 200 * 1024; // 200 KB
@@ -75,11 +76,9 @@ export function looksLikeLocalFilePath(raw: string): boolean {
   return false;
 }
 
-function expandHomePath(rawPath: string): string {
-  if (rawPath.startsWith('~/')) {
-    return resolve(homedir(), rawPath.slice(2));
-  }
-  return resolve(rawPath);
+/** The shell leaves "~/" alone after an equals sign. */
+export function resolveUserPath(rawPath: string, cwd: string): string {
+  return rawPath.startsWith('~/') ? resolve(homedir(), rawPath.slice(2)) : resolve(cwd, rawPath);
 }
 
 function parseDataUri(raw: string): ClassifiedRecipeInput {
@@ -116,10 +115,10 @@ export function classifyRecipeInput(
   }
 
   if (!trimmed) {
-    throw new Error('No recipe URL, file path, or stdin provided.');
+    throw new CliError('Give a recipe link or file. See `parsely help`.', EXIT_CODES.usage);
   }
 
-  if (isValidParselyApiKey(trimmed as unknown)) {
+  if (trimmed.includes(PARSELY_API_KEY_PREFIX)) {
     throw new Error('That looks like a Parsely API key, not a recipe. Run `parsely login` to use it.');
   }
 
@@ -154,9 +153,7 @@ export function classifyRecipeInput(
   }
 
   // Check if an existing local file or an explicit local path was given BEFORE trying URL coercion.
-  const resolvedCandidate = trimmed.startsWith('~/')
-    ? expandHomePath(trimmed)
-    : resolve(cwd, trimmed);
+  const resolvedCandidate = resolveUserPath(trimmed, cwd);
 
   if (exists(resolvedCandidate) || looksLikeLocalFilePath(trimmed)) {
     return buildLocalFileClassification(resolvedCandidate, exists);
@@ -248,7 +245,7 @@ export async function readLocalInputPayload(
     }
     const text = buffer.toString('utf8').trim();
     if (!text) {
-      throw new Error('No recipe content received on stdin.');
+      throw new CliError('Nothing came in on stdin. Give a recipe link or file. See `parsely help`.', EXIT_CODES.usage);
     }
     const detected = detectTextKindFromContent(text);
     const limit = sizeLimit(detected.kind);

@@ -107,6 +107,7 @@ test('a link is read here first, shown at once, and saved as it was shown', asyn
     instructions: ['Heat the oven. Wait.', 'Mix.', 'Roll.', 'Bake.'],
     tags: ['Dessert', 'Sweet, not sour'],
     isFavorite: false,
+    isPinned: false,
     folderId: null,
     sourceUrl: LINK,
     imageUrl: 'https://kitchen.example.com/pie.jpg',
@@ -285,9 +286,15 @@ test('signed out, links are read here only', async (t) => {
   // An account does not help with a link that is wrong.
   assert.equal((await failure(read(LINK, missing))).message, missing.message);
   const save = await failure(read(LINK, new Error('must not be read'), { save: true }));
-  assert.match(save.message, /^Saving to your Parsely cookbook requires authentication/);
+  assert.match(save.message, /^Saving to your cookbook needs an account\. Run `parsely login`/);
   assert.equal(save.exitCode, 3);
   assert.deepEqual(server.parses, []);
+});
+
+test('a recipe with something missing says that it was not saved, unless it was not to be', async (t) => {
+  const { read } = await setUp(t, { signedIn: false });
+  assert.match((await read(LINK, noSteps, { save: 'auto' })).warning!, /^Not saved\. The recipe has no steps\./);
+  assert.match((await read(LINK, noSteps, { save: false })).warning!, /^The recipe has no steps\./);
 });
 
 test('a short wait is waited out once, for reading and for saving', async (t) => {

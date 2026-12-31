@@ -101,7 +101,10 @@ export interface StoredRecipe {
   ingredients: string[];
   instructions: string[];
   tags: string[];
+  /** Sections and ticks, by the text of the line. An edited line loses them, as on the real server. */
+  marks?: Record<string, { section?: string; checked?: boolean }>;
   isFavorite: boolean;
+  isPinned: boolean;
   folderId: string | null;
   sourceUrl: string | null;
   imageUrl: string | null;
@@ -164,14 +167,13 @@ export async function startFakeMcpServer(options: {
     if (!name || name === 'All Recipes' || name === 'Saved' || /\p{C}/u.test(name)) throw invalid();
     return name;
   };
-  const detail = ({ version: _version, isPrivate: _isPrivate, ingredients, instructions, ...recipe }: StoredRecipe) => ({
+  const detail = ({ version: _version, isPrivate: _isPrivate, ingredients, instructions, marks = {}, ...recipe }: StoredRecipe) => ({
     ...recipe,
-    isPinned: false,
     selectedServings: null,
     createdAt: 1,
     updatedAt: 1,
-    ingredients: ingredients.map((text, index) => ({ id: `ing-${index + 1}`, text, checked: false })),
-    instructions: instructions.map((text, index) => ({ id: `step-${index + 1}`, step: index + 1, text })),
+    ingredients: ingredients.map((text, index) => ({ id: `ing-${index + 1}`, text, checked: false, ...marks[text] })),
+    instructions: instructions.map((text, index) => ({ id: `step-${index + 1}`, step: index + 1, text, ...marks[text] })),
     checkedInstructionIds: [],
     cookModeStepIndex: null,
     nutrition: null,
@@ -199,6 +201,7 @@ export async function startFakeMcpServer(options: {
       instructions: ['Chop.'],
       tags: [],
       isFavorite: false,
+      isPinned: false,
       folderId: null,
       sourceUrl: null,
       imageUrl: null,
@@ -216,14 +219,16 @@ export async function startFakeMcpServer(options: {
   };
 
   const tools: { [T in Exclude<ToolName, 'parsely_connection_status'>]: (input: z.infer<(typeof TOOL_INPUT_SCHEMAS)[T]>) => object } = {
-    parsely_list_recipes: ({ limit = 20, folderId, favoritesOnly }) => {
+    parsely_list_recipes: ({ limit = 20, folderId, favoritesOnly, pinnedOnly }) => {
+      if (Number(folderId !== undefined) + Number(favoritesOnly === true) + Number(pinnedOnly === true) > 1) throw invalid();
       const all = [...recipes.values()].reverse().filter((recipe) => (
-        (folderId === undefined || recipe.folderId === folderId) && (!favoritesOnly || recipe.isFavorite)
+        (folderId === undefined || recipe.folderId === folderId)
+        && (!favoritesOnly || recipe.isFavorite) && (!pinnedOnly || recipe.isPinned)
       ));
       return { recipes: all.slice(0, limit).map(summary), nextCursor: null, hasMore: all.length > limit };
     },
     // Like the real one, this also looks at the ingredients.
-    parsely_search_recipes: ({ query, limit = 20 }) => ({
+    parsely_search_recipes: ({ query, limit = 10 }) => ({
       query,
       recipes: [...recipes.values()]
         .filter((recipe) => [recipe.title, ...recipe.ingredients].some((text) => text.toLowerCase().includes(query.toLowerCase())))
@@ -238,10 +243,11 @@ export async function startFakeMcpServer(options: {
       const hasMore = start + 2 < all.length;
       return { folders: all.slice(start, start + 2), nextCursor: hasMore ? String(start + 2) : null, hasMore };
     },
-    parsely_create_recipe: ({ sourceNotes, folderId, ...fields }) => {
+    // `sourceNotes` is stored, but not shown with the recipe.
+    parsely_create_recipe: ({ sourceNotes: _sourceNotes, folderId, ...fields }) => {
       if (folderId !== undefined) findFolder(folderId);
       return {
-        recipe: detail(addRecipe({ ...fields, notes: sourceNotes ?? null, folderId: folderId ?? null })),
+        recipe: detail(addRecipe({ ...fields, folderId: folderId ?? null })),
         isPrivate: true,
       };
     },
@@ -258,16 +264,17 @@ export async function startFakeMcpServer(options: {
       if (changed) recipes.set(recipeId, { ...next, version: recipe.version + 1 });
       return { recipe: detail(recipes.get(recipeId)!), changed };
     },
-    parsely_update_recipe: ({ recipeId, folderId }) => {
+    parsely_update_recipe: ({ recipeId, ...patch }) => {
       const recipe = findRecipe(recipeId);
+      const { folderId = recipe.folderId, isFavorite = recipe.isFavorite, isPinned = recipe.isPinned } = patch;
       if (folderId) findFolder(folderId);
-      const changed = folderId !== undefined && folderId !== recipe.folderId;
-      if (changed) recipe.folderId = folderId;
+      const changed = folderId !== recipe.folderId || isFavorite !== recipe.isFavorite || isPinned !== recipe.isPinned;
+      Object.assign(recipe, { folderId, isFavorite, isPinned });
       return {
         recipeId,
-        folderId: recipe.folderId,
-        isFavorite: false,
-        isPinned: false,
+        folderId,
+        isFavorite,
+        isPinned,
         selectedServings: null,
         checkedIngredientIds: [],
         checkedInstructionIds: [],

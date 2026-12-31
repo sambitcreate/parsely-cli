@@ -1,13 +1,15 @@
 import fs from 'node:fs';
-import path from 'node:path';
 import { createInterface } from 'node:readline';
 import type { Readable, Writable } from 'node:stream';
+import { isDeepStrictEqual } from 'node:util';
 import { z } from 'zod';
-import type { CookbookRecipeDetail, ParselyClient } from './services/parsely-client.js';
-import { formatRecipeJson, fromMcpRecipeDetail } from './services/recipe-format.js';
-import type { CookbookCommand } from './utils/cli-args.js';
+import type {
+  CookbookFolderSummary, CookbookRecipeDetail, EditRecipeInput, ParselyClient,
+} from './services/parsely-client.js';
+import { cookbookRecipeJson, type RecipeJson } from './services/recipe-json.js';
+import { RECIPE_FIELD_FLAGS, type CookbookCommand } from './utils/cli-args.js';
 import { CliError, EXIT_CODES } from './utils/errors.js';
-import { MAX_LOCAL_TEXT_BYTES, readStreamToBuffer } from './utils/input.js';
+import { MAX_LOCAL_TEXT_BYTES, readStreamToBuffer, resolveUserPath } from './utils/input.js';
 
 export interface CookbookCommandIo {
   stdout: Writable;
@@ -18,48 +20,78 @@ export interface CookbookCommandIo {
 }
 
 // Shapes only. Length and count limits belong to the server, which reports them.
+const text = z.string().nullish();
+const number = z.number().nullish();
+/** A line on its own, or in the form that `get --json` prints. */
+const rows = z.array(z.union([z.string(), z.looseObject({ text: z.string(), section: text })]));
+type Row = z.infer<typeof rows>[number];
+
+const unused = (fields: Array<keyof RecipeJson | 'changed'>) => (
+  Object.fromEntries(fields.map((field) => [field, z.unknown().optional()])) as Record<string, z.ZodOptional<z.ZodUnknown>>
+);
+/** About the saved copy and not about the recipe, so these are read past. */
+const ABOUT_THE_COPY = unused([
+  'revision', 'saved', 'isPrivate', 'truncated', 'warnings', 'changed', 'createdAt', 'updatedAt', 'selectedServings',
+  'rating', 'reviewCount',
+]);
+/** What neither `edit` nor `create` can set. */
+const FIXED = unused([
+  'isFavorite', 'isPinned', 'sourceUrl', 'imageUrl', 'yieldText', 'yieldQuantity', 'yieldUnit', 'difficulty', 'nutrition', 'video',
+]);
+const NOT_EDITED = {
+  ...FIXED, ...unused(['recipeId', 'prepTimeMinutes', 'cookTimeMinutes', 'totalTimeMinutes', 'tags', 'folderId']),
+};
+const NOT_CREATED = { ...FIXED, ...unused(['notes', 'personalNotes']) };
+
 const editInputSchema = z.strictObject({
+  ...ABOUT_THE_COPY,
+  ...NOT_EDITED,
   title: z.string().optional(),
-  description: z.string().optional(),
-  notes: z.string().optional(),
-  personalNotes: z.string().optional(),
-  servings: z.number().optional(),
-  ingredients: z.array(z.string()).optional(),
-  instructions: z.array(z.string()).optional(),
-  expectedRevision: z.string().optional(),
+  description: text,
+  notes: text,
+  personalNotes: text,
+  servings: number,
+  ingredients: rows.optional(),
+  instructions: rows.optional(),
+  revision: text,
 });
 
 const createInputSchema = z.strictObject({
+  ...ABOUT_THE_COPY,
+  ...NOT_CREATED,
+  recipeId: z.unknown().optional(),
   title: z.string(),
-  description: z.string().optional(),
-  servings: z.number().optional(),
-  prepTimeMinutes: z.number().optional(),
-  cookTimeMinutes: z.number().optional(),
-  totalTimeMinutes: z.number().optional(),
-  ingredients: z.array(z.string()),
-  instructions: z.array(z.string()),
+  description: text,
+  servings: number,
+  prepTimeMinutes: number,
+  cookTimeMinutes: number,
+  totalTimeMinutes: number,
+  ingredients: rows,
+  instructions: rows,
   tags: z.array(z.string()).optional(),
-  sourceNotes: z.string().optional(),
-  folderId: z.string().optional(),
+  sourceNotes: text,
+  folderId: text,
 });
-
-export type EditRecipeInput = z.infer<typeof editInputSchema>;
-export type CreateRecipeInput = z.infer<typeof createInputSchema>;
 
 /** Recipe fields from `--input` JSON, with command-line flags on top. */
 async function readFields<T>(
   schema: z.ZodType<T>,
-  input: string | undefined,
-  flags: Record<string, unknown>,
+  { input, fields }: { input?: string; fields: Record<string, unknown> },
   io: CookbookCommandIo,
 ): Promise<T> {
   let fromInput: unknown = {};
   if (input !== undefined) {
-    const text = input === '-'
-      ? (await readStreamToBuffer(io.stdin, MAX_LOCAL_TEXT_BYTES)).toString('utf8')
-      : fs.readFileSync(path.resolve(io.cwd, input), 'utf8');
+    let json: string;
     try {
-      fromInput = JSON.parse(text);
+      json = input === '-'
+        ? (await readStreamToBuffer(io.stdin, MAX_LOCAL_TEXT_BYTES)).toString('utf8')
+        : fs.readFileSync(resolveUserPath(input, io.cwd), 'utf8');
+    } catch (error) {
+      throw new CliError(`Could not read --input ${input}: ${(error as Error).message}`, EXIT_CODES.usage);
+    }
+    try {
+      // Some programs start a file with an invisible mark.
+      fromInput = JSON.parse(json.replace(/^\uFEFF/, ''));
     } catch {
       throw new CliError('--input is not valid JSON.', EXIT_CODES.usage);
     }
@@ -68,14 +100,60 @@ async function readFields<T>(
     }
   }
 
-  const result = schema.safeParse({ ...(fromInput as object), ...flags }, {
+  const result = schema.safeParse({ ...(fromInput as object), ...fields }, {
     error: (issue) => (issue.code === 'invalid_type' && issue.input === undefined ? 'is required' : undefined),
   });
   if (!result.success) {
-    const problems = result.error.issues.map((issue) => [issue.path.join('.'), issue.message].filter(Boolean).join(' '));
+    const flags = Object.entries(RECIPE_FIELD_FLAGS);
+    const nameOf = (field: string) => (
+      (input === undefined && flags.find(([, flag]) => flag.field === field)?.[0]) || field
+    );
+    const problems = result.error.issues.map((issue) => [nameOf(issue.path.join('.')), issue.message].filter(Boolean).join(' '));
     throw new CliError(`Invalid recipe fields: ${problems.join('; ')}.`, EXIT_CODES.usage);
   }
   return result.data;
+}
+
+const lineText = (row: Row) => (typeof row === 'string' ? row : row.text);
+const LISTS = ['ingredients', 'instructions'] as const;
+
+/** The lists in which a line lost its section, because Parsely takes lines without one. */
+function listsWithLostSections(input: { [list in typeof LISTS[number]]?: Row[] }, result: RecipeJson): string[] {
+  return LISTS.filter((list) => {
+    const saved = result[list];
+    const hasSections = saved.some(({ section }) => section);
+    return input[list]?.some((row, index) => {
+      const section = saved[index]?.section;
+      return typeof row === 'string' ? hasSections && !section : row.section && row.section !== section;
+    });
+  });
+}
+
+type EditInput = z.infer<typeof editInputSchema>;
+
+/** What `input` changes in this recipe. An input that was printed by `get --json` mostly repeats it. */
+function findChanges(input: EditInput, current: RecipeJson): EditRecipeInput {
+  const fixed = Object.entries(input)
+    .filter(([field, value]) => Object.hasOwn(NOT_EDITED, field) && !isDeepStrictEqual(value, current[field as keyof RecipeJson]))
+    .map(([field]) => field);
+  if (input.servings === null && current.servings !== null) fixed.push('servings');
+  if (fixed.length > 0) {
+    throw new CliError(
+      `\`parsely edit\` cannot change ${fixed.join(', ')} this way. Nothing was changed. `
+      + 'For folders, favorites and pins there are `move`, `favorite` and `pin`.',
+      EXIT_CODES.usage,
+    );
+  }
+  const changes: EditRecipeInput = {};
+  for (const field of ['title', 'description', 'notes', 'personalNotes'] as const) {
+    if (input[field] !== undefined && (input[field] || null) !== current[field]) changes[field] = input[field] ?? '';
+  }
+  if (input.servings && input.servings !== current.servings) changes.servings = input.servings;
+  for (const list of LISTS) {
+    const lines = input[list]?.map(lineText);
+    if (lines && !isDeepStrictEqual(lines, current[list].map(({ text: line }) => line))) changes[list] = lines;
+  }
+  return changes;
 }
 
 function requireConfirmable(yes: boolean, io: CookbookCommandIo): void {
@@ -102,49 +180,115 @@ function quoted(name: string): string {
   return `"${name.replace(/\s+/g, ' ').trim()}"`;
 }
 
+function folderJson({ folderId, name, createdAt }: CookbookFolderSummary) {
+  return { folderId, name, createdAt: new Date(createdAt).toISOString() };
+}
+
 export async function runCookbookCommand(
   command: CookbookCommand,
   client: ParselyClient,
   io: CookbookCommandIo,
 ): Promise<void> {
-  const print = (json: unknown, text: string) => {
-    io.stdout.write(`${command.json ? JSON.stringify(json, null, 2) : text}\n`);
+  const print = (json: unknown, message: string, warnings: string[] = []) => {
+    io.stdout.write(`${command.json ? JSON.stringify(json, null, 2) : message}\n`);
+    for (const warning of warnings) io.stderr.write(`${warning}\n`);
   };
-  const printRecipe = (detail: CookbookRecipeDetail, text: string, isPrivate?: boolean) => {
-    io.stdout.write(command.json ? formatRecipeJson({ ...fromMcpRecipeDetail(detail), isPrivate }) : `${text}\n`);
+  /** Changes how a recipe is organized. */
+  const organize = async (recipeId: string, patch: Parameters<ParselyClient['updateRecipe']>[1], done: string, already: string) => {
+    const { folderId, isFavorite, isPinned, changed } = await client.updateRecipe(recipeId, patch);
+    print({ recipeId, folderId, isFavorite, isPinned, changed }, changed ? done : already);
   };
 
   switch (command.kind) {
     case 'edit': {
-      const fields = await readFields(editInputSchema, command.input, command.fields, io);
-      const { expectedRevision, ...changes } = fields;
-      if (Object.values(changes).every((value) => value === undefined)) {
+      const { recipeId } = command;
+      const input = await readFields(editInputSchema, command, io);
+      let before: CookbookRecipeDetail | undefined;
+      let changes: EditRecipeInput;
+      if (command.input === undefined) {
+        // Options hold only what they change, so there is nothing to compare.
+        changes = command.fields;
+      } else {
+        before = (await client.getRecipe(recipeId)).recipe;
+        changes = findChanges(input, cookbookRecipeJson(before));
+      }
+      const { revision, ...edits } = { ...changes, revision: input.revision ?? undefined };
+      const isEmpty = Object.keys(edits).length === 0;
+      if (isEmpty && !before) {
         throw new CliError('Nothing to change. Pass a field such as --title, or --input <file>.', EXIT_CODES.usage);
       }
-      if ((changes.ingredients || changes.instructions) && !expectedRevision) {
+      if ((edits.ingredients || edits.instructions) && !revision) {
         throw new CliError(
           'Replacing ingredients or steps needs the recipe\'s current revision. '
-          + `Run \`parsely get ${command.recipeId} --json\` and pass its "revision" with --revision.`,
+          + `Run \`parsely get ${recipeId} --json\` and pass its "revision" with --revision.`,
           EXIT_CODES.usage,
         );
       }
-      const { recipe, changed } = await client.editRecipe(command.recipeId, fields);
-      printRecipe(recipe, `${changed ? 'Updated' : 'No changes to'} ${quoted(recipe.title)} (${recipe.recipeId}).`);
+      const { recipe, changed } = isEmpty
+        ? { recipe: before!, changed: false }
+        : await client.editRecipe(recipeId, { ...edits, expectedRevision: revision });
+      const lost = listsWithLostSections(input, cookbookRecipeJson(recipe));
+      const warnings = lost.length === 0 ? [] : [
+        `Some ${lost.join(' and ')} are now outside a section. Parsely keeps it only for lines that stay the same.`,
+      ];
+      print(
+        { ...cookbookRecipeJson(recipe, { warnings }), changed },
+        `${changed ? 'Updated' : 'No changes to'} ${quoted(recipe.title)} (${recipe.recipeId}).`,
+        warnings,
+      );
       return;
     }
 
     case 'create': {
-      const fields = await readFields(createInputSchema, command.input, command.fields, io);
-      if (command.folder) fields.folderId = await client.resolveFolderId(command.folder);
-      const { recipe } = await client.createRecipe(fields);
-      printRecipe(recipe, `Created ${quoted(recipe.title)} privately in your cookbook (${recipe.recipeId}).`, true);
+      const input = await readFields(createInputSchema, command, io);
+      const leftOut = Object.entries(input)
+        .filter(([field, value]) => Object.hasOwn(NOT_CREATED, field) && value)
+        .map(([field]) => field);
+      const { recipe } = await client.createRecipe({
+        title: input.title,
+        description: input.description ?? undefined,
+        servings: input.servings ?? undefined,
+        prepTimeMinutes: input.prepTimeMinutes ?? undefined,
+        cookTimeMinutes: input.cookTimeMinutes ?? undefined,
+        totalTimeMinutes: input.totalTimeMinutes ?? undefined,
+        ingredients: input.ingredients.map(lineText),
+        instructions: input.instructions.map(lineText),
+        tags: input.tags,
+        sourceNotes: input.sourceNotes ?? undefined,
+        folderId: command.folder ? await client.resolveFolderId(command.folder) : input.folderId ?? undefined,
+      });
+      if (listsWithLostSections(input, cookbookRecipeJson(recipe)).length > 0) leftOut.push('sections');
+      const warnings = leftOut.length === 0 ? [] : [`\`parsely create\` cannot set these, so they were left out: ${leftOut.join(', ')}.`];
+      print(
+        cookbookRecipeJson(recipe, { isPrivate: true, warnings }),
+        `Created ${quoted(recipe.title)} privately in your cookbook (${recipe.recipeId}).`,
+        warnings,
+      );
+      return;
+    }
+
+    case 'favorite': {
+      const { recipeId, on } = command;
+      await organize(
+        recipeId, { isFavorite: on },
+        `${recipeId} is ${on ? 'now' : 'no longer'} a favorite.`, `${recipeId} was ${on ? 'already' : 'not'} a favorite.`,
+      );
+      return;
+    }
+
+    case 'pin': {
+      const { recipeId, on } = command;
+      await organize(
+        recipeId, { isPinned: on },
+        `${recipeId} is ${on ? 'now' : 'no longer'} pinned.`, `${recipeId} was ${on ? 'already' : 'not'} pinned.`,
+      );
       return;
     }
 
     case 'move': {
       const folder = command.folder === null ? null : await client.resolveFolder(command.folder);
-      const result = await client.updateRecipe(command.recipeId, { folderId: folder?.folderId ?? null });
-      print(result, `${result.changed ? 'Moved to' : 'Already in'} ${folder ? quoted(folder.name) : 'All Recipes'}.`);
+      const place = folder ? quoted(folder.name) : 'All Recipes';
+      await organize(command.recipeId, { folderId: folder?.folderId ?? null }, `Moved to ${place}.`, `Already in ${place}.`);
       return;
     }
 
@@ -155,14 +299,14 @@ export async function runCookbookCommand(
         await confirm(`Remove ${quoted(recipe.title)} from your cookbook? This cannot be undone.`, io);
       }
       const result = await client.removeRecipe(command.recipeId);
-      print(result, `Removed ${quoted(result.title)} from your cookbook.`);
+      print({ recipeId: result.recipeId, title: result.title, removed: true }, `Removed ${quoted(result.title)} from your cookbook.`);
       return;
     }
 
     case 'folders': {
       const folders = await client.listAllFolders();
       print(
-        { folders },
+        { folders: folders.map(folderJson) },
         folders.map((folder) => `- **${folder.name.replace(/\s+/g, ' ')}** — \`${folder.folderId}\``).join('\n')
           || 'No folders found.',
       );
@@ -172,7 +316,7 @@ export async function runCookbookCommand(
     case 'folder-create': {
       const result = await client.createFolder(command.name);
       const { name, folderId } = result.folder;
-      print(result, result.created
+      print({ folder: folderJson(result.folder), created: result.created }, result.created
         ? `Created folder ${quoted(name)} (${folderId}).`
         : `Folder ${quoted(name)} already exists (${folderId}).`);
       return;
@@ -181,7 +325,7 @@ export async function runCookbookCommand(
     case 'folder-rename': {
       const folder = await client.resolveFolder(command.folder);
       const result = await client.renameFolder(folder.folderId, command.name);
-      print(result, result.changed
+      print({ folder: folderJson(result.folder), changed: result.changed }, result.changed
         ? `Renamed ${quoted(folder.name)} to ${quoted(result.folder.name)}.`
         : `The folder is already named ${quoted(result.folder.name)}.`);
       return;
@@ -194,7 +338,7 @@ export async function runCookbookCommand(
         await confirm(`Delete folder ${quoted(folder.name)}? This cannot be undone. Its recipes stay in your cookbook.`, io);
       }
       const result = await client.deleteFolder(folder.folderId);
-      print(result, `Deleted folder ${quoted(result.name)}. Its recipes are now in All Recipes.`);
+      print({ folderId: result.folderId, name: result.name, deleted: true }, `Deleted folder ${quoted(result.name)}. Its recipes are now in All Recipes.`);
     }
   }
 }

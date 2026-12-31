@@ -44,7 +44,6 @@ export interface RecipeVideoMetadata {
 export type RecipeInstruction = string | { text: string; section?: string };
 
 export interface Recipe {
-  id?: string;
   recipeId?: string;
   name?: string;
   description?: string;
@@ -66,18 +65,12 @@ export interface Recipe {
   yieldText?: string | null;
   yieldQuantity?: number | null;
   yieldUnit?: string | null;
-  /** Section names only. They do not say which rows belong to them. */
-  ingredientSections?: string[];
-  instructionSections?: string[];
   video?: RecipeVideoMetadata | null;
-  createdAt?: string;
   saved?: boolean;
   isPrivate?: boolean;
   folderId?: string | null;
   notes?: string | null;
   personalNotes?: string | null;
-  /** Identifies this version of the text; `edit` needs it to replace lists. */
-  revision?: string;
   /** True when Parsely shortened the recipe to fit its response limits. */
   truncated?: boolean;
   source: 'browser' | 'cloud' | 'cookbook';
@@ -689,11 +682,6 @@ function findIngredientRowSections(
   return found;
 }
 
-function sectionNames(sections: Array<string | undefined>): string[] | undefined {
-  const names = [...new Set(sections.filter((section): section is string => Boolean(section)))];
-  return names.length > 0 ? names : undefined;
-}
-
 /** `pageUrl` resolves relative image addresses; a local file has none. */
 export function extractRecipeFromHtml(html: string, pageUrl?: string): Recipe | null {
   const $ = cheerio.load(html);
@@ -721,10 +709,6 @@ export function extractRecipeFromHtml(html: string, pageUrl?: string): Recipe | 
     yieldText: findYieldText(recipeYield(recipe)),
     video: findVideo(recipe.video, nodesById, pageUrl),
     ingredientRowSections,
-    ingredientSections: sectionNames(ingredientRowSections ?? []),
-    instructionSections: sectionNames(
-      (normalized.recipeInstructions ?? []).map((step) => (typeof step === 'string' ? undefined : step.section)),
-    ),
     imageUrl: findImageUrl(recipe.image, nodesById, pageUrl) ?? findPageImage($, pageUrl),
   };
 }

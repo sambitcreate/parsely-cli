@@ -269,7 +269,7 @@ const KEYCHAINS = [['darwin', SECURITY], ['linux', SECRET_TOOL]] as const;
 for (const [platform, tool] of KEYCHAINS) {
   test(`${platform}: logout with a locked keychain fails, and the key it leaves still belongs to its server`, async (t) => {
     const keychain = setupKeychain(t, platform, tool);
-    assert.equal((await keychain.logout()).out, 'No stored Parsely credentials were found.\n');
+    assert.equal((await keychain.logout()).out, 'You were not signed in. No stored key was found.\n');
 
     const stored = { apiKey: VALID_KEY, apiUrl: STAGING, source: 'keychain' };
     assert.equal(keychain.login(VALID_KEY, STAGING), 'keychain');
@@ -284,7 +284,7 @@ for (const [platform, tool] of KEYCHAINS) {
     keychain.setLocked(false);
     assert.deepEqual(keychain.load(), stored);
     const done = await keychain.logout();
-    assert.deepEqual(done, { exitCode: 0, out: 'Logged out of Parsely and removed stored credentials.\n', err: '' });
+    assert.deepEqual(done, { exitCode: 0, out: 'Signed out of Parsely. The key was removed from this computer.\n', err: '' });
     assert.equal(keychain.load(), null);
   });
 
@@ -326,7 +326,7 @@ test('a keychain key that does not name its server is not used, but logout remov
   const keychain = setupKeychain(t, 'linux', SECRET_TOOL);
   keychain.setSecret(VALID_KEY);
   assert.equal(keychain.load(), null);
-  assert.match((await keychain.logout()).out, /Logged out/);
+  assert.match((await keychain.logout()).out, /Signed out/);
 });
 
 test('logout reports a keychain tool that fails, and ignores one that is not installed', async (t) => {
@@ -339,6 +339,6 @@ test('logout reports a keychain tool that fails, and ignores one that is not ins
   }
   assert.deepEqual(
     await setupKeychain(t, 'linux', null).logout(),
-    { exitCode: 0, out: 'No stored Parsely credentials were found.\n', err: '' },
+    { exitCode: 0, out: 'You were not signed in. No stored key was found.\n', err: '' },
   );
 });

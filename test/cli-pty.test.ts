@@ -25,7 +25,8 @@ function startInTerminal(t: TestContext, args: string) {
   const child = spawn('python3', ['-I', '-c', RUN_IN_PTY, 'sh', '-c', command], {
     cwd: repoRoot,
     env: {
-      ...env, PARSELY_DISPLAY_PALETTE: '0', PARSELY_SYNC_OUTPUT: '0', PARSELY_DISABLE_KEYCHAIN: '1',
+      // Where tests run by themselves, the UI would not open.
+      ...env, CI: 'false', PARSELY_DISPLAY_PALETTE: '0', PARSELY_SYNC_OUTPUT: '0', PARSELY_DISABLE_KEYCHAIN: '1',
       PARSELY_API_URL: 'http://127.0.0.1:9', XDG_CONFIG_HOME: configDir,
     },
   });

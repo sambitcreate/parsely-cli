@@ -10,14 +10,16 @@ import type {
 import { formatMinutes } from '../utils/helpers.js';
 import { countServings } from '../utils/servings.js';
 
-type CloudRow = { text: string; section?: string } | string;
+type CloudRow = { text: string; section?: string; checked?: boolean } | string;
 
 /** Older catalog rows can hold plain strings or omit a list entirely. */
-function cloudRows(items: ReadonlyArray<CloudRow> | null | undefined): Array<{ text: string; section?: string }> {
+export function cloudRows(
+  items: ReadonlyArray<CloudRow> | null | undefined,
+): Array<{ text: string; section?: string; checked?: boolean }> {
   return (items ?? [])
-    .map((item) => (typeof item === 'string' ? { text: item } : item))
+    .map((item): Exclude<CloudRow, string> => (typeof item === 'string' ? { text: item } : item))
     .filter((item) => typeof item.text === 'string' && item.text.trim() !== '')
-    .map(({ text, section }) => ({ text, section: section?.trim() || undefined }));
+    .map(({ text, section, checked }) => ({ text, section: section?.trim() || undefined, checked }));
 }
 
 function cloudLists(
@@ -28,7 +30,7 @@ function cloudLists(
   return {
     recipeIngredient: rows.map((row) => row.text),
     ingredientRowSections: rows.map((row) => row.section),
-    recipeInstructions: cloudRows(instructions).map((row) => (row.section ? row : row.text)),
+    recipeInstructions: cloudRows(instructions).map(({ text, section }) => (section ? { text, section } : text)),
   };
 }
 
@@ -42,8 +44,6 @@ export function fromEphemeralRecipe(
   } = {},
 ): Recipe {
   return {
-    // Once saved, the cookbook ID is the one `get`, `edit`, and `move` accept.
-    id: (meta.saved && meta.recipeId) || payload.id,
     name: payload.title,
     description: payload.description ?? undefined,
     prepTime: payload.prepTime ?? 0,
@@ -51,7 +51,8 @@ export function fromEphemeralRecipe(
     totalTime: payload.totalTime ?? 0,
     servings: payload.servings ?? 0,
     ...cloudLists(payload.ingredients, payload.instructions),
-    originalUrl: payload.originalUrl ?? undefined,
+    // Parsely gives files an address of its own, which nobody can open.
+    originalUrl: /^https?:\/\//i.test(payload.originalUrl ?? '') ? payload.originalUrl! : undefined,
     imageUrl: payload.imageUrl ?? undefined,
     nutrition: (payload.nutrition ?? null) as NutritionInfo | null,
     tags: payload.tags ?? undefined,
@@ -60,11 +61,8 @@ export function fromEphemeralRecipe(
     yieldText: payload.yieldText ?? undefined,
     yieldQuantity: payload.yieldQuantity ?? undefined,
     yieldUnit: payload.yieldUnit ?? undefined,
-    ingredientSections: payload.ingredientSections,
-    instructionSections: payload.instructionSections,
     video: payload.video ?? undefined,
-    createdAt: payload.createdAt,
-    recipeId: meta.recipeId,
+    recipeId: meta.saved ? meta.recipeId : undefined,
     saved: meta.saved,
     folderId: meta.folderId ?? undefined,
     isPrivate: meta.isPrivate,
@@ -74,7 +72,6 @@ export function fromEphemeralRecipe(
 
 export function fromMcpRecipeDetail(detail: CookbookRecipeDetail): Recipe {
   return {
-    id: detail.recipeId,
     recipeId: detail.recipeId,
     name: detail.title,
     description: detail.description ?? undefined,
@@ -91,14 +88,10 @@ export function fromMcpRecipeDetail(detail: CookbookRecipeDetail): Recipe {
     yieldText: detail.yieldText ?? undefined,
     yieldQuantity: detail.yieldQuantity ?? undefined,
     yieldUnit: detail.yieldUnit ?? undefined,
-    ingredientSections: detail.ingredientSections,
-    instructionSections: detail.instructionSections,
     video: detail.video ?? undefined,
     notes: detail.notes ?? undefined,
     personalNotes: detail.personalNotes ?? undefined,
-    revision: detail.revision,
     truncated: detail.truncated,
-    createdAt: new Date(detail.createdAt).toISOString(),
     saved: true,
     folderId: detail.folderId ?? undefined,
     source: 'cookbook',
@@ -147,55 +140,6 @@ export function yieldRows(recipe: Recipe): Array<{ label: 'Servings' | 'Yield'; 
 /** Where to watch the recipe video, preferring the video itself over a player. */
 export function recipeVideoUrl(recipe: Recipe): string | undefined {
   return recipe.video?.contentUrl || recipe.video?.url || recipe.video?.embedUrl || undefined;
-}
-
-export function formatRecipeJson(recipe: Recipe): string {
-  const canonical = {
-    id: recipe.id ?? recipe.recipeId ?? null,
-    recipeId: recipe.recipeId ?? null,
-    title: recipe.name ?? 'Untitled Recipe',
-    description: recipe.description ?? null,
-    prepTime: recipe.prepTime,
-    cookTime: recipe.cookTime,
-    totalTime: recipe.totalTime,
-    servings: recipe.servings || null,
-    ingredients: ingredientRows(recipe).map(({ text, section }, index) => ({
-      id: `ing-${index + 1}`,
-      text,
-      checked: false,
-      section: section ?? null,
-    })),
-    instructions: instructionRows(recipe).map(({ text, section }, index) => ({
-      id: `step-${index + 1}`,
-      step: index + 1,
-      text,
-      section: section ?? null,
-    })),
-    originalUrl: recipe.originalUrl ?? null,
-    imageUrl: recipe.imageUrl ?? null,
-    nutrition: recipe.nutrition ?? null,
-    tags: recipe.tags ?? null,
-    rating: recipe.rating ?? null,
-    reviewCount: recipe.reviewCount ?? null,
-    yieldText: recipe.yieldText ?? null,
-    yieldQuantity: recipe.yieldQuantity ?? null,
-    yieldUnit: recipe.yieldUnit ?? null,
-    ingredientSections: recipe.ingredientSections ?? [],
-    instructionSections: recipe.instructionSections ?? [],
-    video: recipe.video ?? null,
-    createdAt: recipe.createdAt ?? new Date().toISOString(),
-    saved: recipe.saved ?? false,
-    // The cookbook does not say whether a saved recipe is private.
-    isPrivate: recipe.isPrivate ?? (recipe.source === 'cookbook' ? null : false),
-    folderId: recipe.folderId ?? null,
-    notes: recipe.notes ?? null,
-    personalNotes: recipe.personalNotes ?? null,
-    revision: recipe.revision ?? null,
-    truncated: recipe.truncated ?? false,
-    source: recipe.source,
-  };
-
-  return `${JSON.stringify(canonical, null, 2)}\n`;
 }
 
 export function formatRecipeMarkdown(recipe: Recipe): string {
@@ -255,14 +199,16 @@ export function formatRecipeMarkdown(recipe: Recipe): string {
   }
 
   if (recipe.nutrition) {
-    const nutritionLines: string[] = [];
-    if (recipe.nutrition.calories) nutritionLines.push(`- Calories: ${recipe.nutrition.calories}`);
-    if (recipe.nutrition.proteinContent) nutritionLines.push(`- Protein: ${recipe.nutrition.proteinContent}`);
-    if (recipe.nutrition.carbohydrateContent) nutritionLines.push(`- Carbs: ${recipe.nutrition.carbohydrateContent}`);
-    if (recipe.nutrition.fatContent) nutritionLines.push(`- Fat: ${recipe.nutrition.fatContent}`);
-    if (recipe.nutrition.fiberContent) nutritionLines.push(`- Fiber: ${recipe.nutrition.fiberContent}`);
-    if (recipe.nutrition.sugarContent) nutritionLines.push(`- Sugar: ${recipe.nutrition.sugarContent}`);
-    if (recipe.nutrition.sodiumContent) nutritionLines.push(`- Sodium: ${recipe.nutrition.sodiumContent}`);
+    const { nutrition } = recipe;
+    const nutritionLines = ([
+      ['Calories', nutrition.calories],
+      ['Protein', nutrition.proteinContent],
+      ['Carbs', nutrition.carbohydrateContent],
+      ['Fat', nutrition.fatContent],
+      ['Fiber', nutrition.fiberContent],
+      ['Sugar', nutrition.sugarContent],
+      ['Sodium', nutrition.sodiumContent],
+    ] as const).flatMap(([label, value]) => (value ? [`- ${label}: ${value}`] : []));
     if (nutritionLines.length > 0) {
       lines.push('', '## Nutrition', '', ...nutritionLines);
     }

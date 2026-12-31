@@ -64,14 +64,14 @@ export function resolveApiBaseUrl(
   try {
     parsed = new URL(candidate);
   } catch {
-    throw new Error('Invalid Parsely API URL. Expected something like https://parsely.us.');
+    throw new CliError('Invalid Parsely API URL. Expected something like https://parsely.us.', EXIT_CODES.usage);
   }
   if (parsed.username || parsed.password) {
-    throw new Error('The Parsely API URL must not contain a username or password.');
+    throw new CliError('The Parsely API URL must not contain a username or password.', EXIT_CODES.usage);
   }
   const isLoopback = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
   if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopback)) {
-    throw new Error('The Parsely API URL must use https:// (http:// is allowed for localhost only).');
+    throw new CliError('The Parsely API URL must use https:// (http:// is allowed for localhost only).', EXIT_CODES.usage);
   }
 
   return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '');

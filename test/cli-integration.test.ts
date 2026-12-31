@@ -48,8 +48,6 @@ const SAMPLE_EPHEMERAL = {
   yieldText: '4 servings',
   yieldQuantity: 4,
   yieldUnit: 'servings',
-  ingredientSections: ['Chicken'],
-  instructionSections: ['Roast'],
   video: null,
   createdAt: '2026-01-01T00:00:00.000Z',
 };
@@ -254,7 +252,7 @@ test('end-to-end CLI flow: login, status, list, search, get, URL save, local mul
         credentialOptions: credOpts,
         env: {},
       });
-      assert.match(out.read(), /Logged in to Parsely/);
+      assert.match(out.read(), /Signed in to Parsely/);
       assert.equal(out.read().includes(ENTER_ALT_SCREEN), false);
     }
 
@@ -305,12 +303,12 @@ test('end-to-end CLI flow: login, status, list, search, get, URL save, local mul
       await runCliCommand(cmd, {
         stdout: out.stream, stderr: err.stream, credentialOptions: credOpts, env: {}, scrapeLocalUrl: readNothing,
       });
-      const parsed = JSON.parse(out.read()) as { id: string; title: string; rating: number; recipeId: string };
+      const parsed = JSON.parse(out.read()) as { title: string; rating: number; recipeId: string; saved: boolean };
       assert.equal(parsed.title, 'Crisp Herb Roast Chicken');
       assert.equal(parsed.rating, 4.8);
       assert.equal(parsed.recipeId, 'rec_url_1');
-      assert.equal(parsed.id, 'rec_url_1', 'scripts pass .id to `get` and `edit`');
-      assert.match(err.read(), /Saved to your Parsely cookbook/);
+      assert.equal(parsed.saved, true);
+      assert.equal(err.read(), 'Saved to your cookbook (rec_url_1).\n');
       assert.equal(out.read().includes(ENTER_ALT_SCREEN), false);
     }
 
@@ -326,7 +324,7 @@ test('end-to-end CLI flow: login, status, list, search, get, URL save, local mul
       const parsed = JSON.parse(out.read()) as { title: string; isPrivate: boolean; recipeId: string };
       assert.equal(parsed.isPrivate, true);
       assert.equal(parsed.recipeId, 'rec_priv_1');
-      assert.match(err.read(), /Saved privately to your Parsely cookbook/);
+      assert.equal(err.read(), 'Saved to your cookbook (rec_priv_1).\n');
     }
 
     const imgFile = path.join(tempDir, 'card.jpg');
@@ -369,7 +367,7 @@ test('end-to-end CLI flow: login, status, list, search, get, URL save, local mul
       const cmd = parseCliArgs(['logout']);
       assert.equal(cmd.kind, 'logout');
       await runCliCommand(cmd, { stdout: out.stream, credentialOptions: credOpts, env: {} });
-      assert.match(out.read(), /Logged out/);
+      assert.match(out.read(), /Signed out/);
     }
   } finally {
     await server.close();
@@ -406,9 +404,7 @@ test('signed out, a link is read on this computer', async () => {
     });
 
     assert.equal(localCalled, true);
-    const parsed = JSON.parse(out.read()) as { title: string; source: string };
-    assert.equal(parsed.title, 'Local Fallback Soup');
-    assert.equal(parsed.source, 'browser');
+    assert.equal(JSON.parse(out.read()).title, 'Local Fallback Soup');
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
@@ -421,7 +417,7 @@ function loggedInEnv(apiUrl: string, dir: string) {
 
 function parseCommand(args: string[]) {
   const command = parseCliArgs(args);
-  assert.ok(command.kind !== 'help' && command.kind !== 'version');
+  assert.ok(command.kind !== 'help' && command.kind !== 'version' && command.kind !== 'guide');
   return command;
 }
 
