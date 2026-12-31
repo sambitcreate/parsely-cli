@@ -3,7 +3,7 @@ import { connect } from './account.js';
 import type { CredentialStoreOptions } from './credentials.js';
 import type { CloudParseResult, MultimodalParsePayload, ParselyClient } from './parsely-client.js';
 import { fromEphemeralRecipe, ingredientRows, instructionRows } from './recipe-format.js';
-import { extractRecipeFromHtml } from './page-recipe.js';
+import { readRecipeInPage } from './page-reader.js';
 import { recipePage } from './recipe-page.js';
 import { scrapeRecipe, ScrapeError, type Recipe, type ScrapeFailure } from './scraper.js';
 import {
@@ -59,6 +59,7 @@ interface LocalReading {
 
 type ServerReading = CloudParseResult & Pick<ParsePipelineResult, 'saveError'>;
 
+const FILE_TIMEOUT_MS = 20_000;
 const NOT_SAVED = 'Parsely did not save this recipe.';
 /** Parsely would not get further than this computer. */
 const DEAD_LINKS: ScrapeFailure[] = ['missing', 'unreachable', 'unreadable'];
@@ -83,12 +84,18 @@ async function readLink(url: string, options: ParsePipelineOptions): Promise<Loc
   }
 }
 
-function readFileHere({ kind, content }: MultimodalParsePayload): LocalReading {
+async function readFileHere({ kind, content }: MultimodalParsePayload, signal: AbortSignal | undefined): Promise<LocalReading> {
   if (kind !== 'html' && kind !== 'json') return {};
   const html = kind === 'html'
     ? content
     : `<script type="application/ld+json">${content.replaceAll('<', '\\u003c')}</script>`;
-  return checkRecipe(extractRecipeFromHtml(html));
+  const timeout = AbortSignal.timeout(FILE_TIMEOUT_MS);
+  try {
+    return checkRecipe(await readRecipeInPage(html, undefined, signal ? AbortSignal.any([signal, timeout]) : timeout));
+  } catch {
+    signal?.throwIfAborted();
+    return { problem: 'This computer could not read the file.' };
+  }
 }
 
 export function notSavedWarning(error: unknown): string {
@@ -194,7 +201,7 @@ export async function resolveAndParseRecipe(
     payload = undefined;
   }
   const url = classified.type === 'url' ? classified.url : undefined;
-  const reading = payload ? readFileHere(payload) : await readLink(url!, options);
+  const reading = payload ? await readFileHere(payload, signal) : await readLink(url!, options);
   const { recipe, problem } = reading;
   signal?.throwIfAborted();
 

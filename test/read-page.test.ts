@@ -99,6 +99,8 @@ test('a failure says why, whether to try later, and whether Chrome could help', 
   const cases: Array<[typeof answer, ScrapeFailure, RegExp, { exitCode?: number; chromeMissing?: boolean }]> = [
     [{}, 'no-recipe', /^No recipe data was found on this page\.$/, { chromeMissing: true }],
     [{ status: 403 }, 'refused', /refused.*403/, { chromeMissing: true }],
+    // Some sites use a number of their own.
+    [{ status: 999 }, 'refused', /refused.*999/, { chromeMissing: true }],
     [{ status: 429 }, 'refused', /refused.*429/, { chromeMissing: true, exitCode: 6 }],
     [{ body: '<title>Checking your browser...</title>' }, 'refused', /checks for robots/, { chromeMissing: true }],
     [{ status: 404, body: block(SOUP) }, 'missing', /does not exist.*404/, {}],
@@ -256,4 +258,22 @@ test('a redirect to this computer is refused, and never followed', async (t) => 
   });
   assert.equal((await failure(async () => '/nonexistent/chrome')).reason, 'blocked');
   assert.deepEqual(paths, ['/soup']);
+});
+
+test('a page that takes forever to take apart can be stopped, and does not hold up the rest', async (t) => {
+  await serveSite(t, (_request, response) => { response.end(`${'<ul><li>'.repeat(60_000)}${block(SOUP)}`); });
+  let ticks = 0;
+  const timer = setInterval(() => { ticks += 1; }, 20);
+  t.after(() => clearInterval(timer));
+  const started = performance.now();
+  await assert.rejects(read(noChrome, AbortSignal.timeout(1_500)), { name: 'AbortError' });
+  assert.ok(performance.now() - started < 4_000);
+  assert.ok(ticks > 20, `${ticks} ticks`);
+});
+
+test('text inside thousands of elements is still read', async (t) => {
+  await serveSite(t, (_request, response) => {
+    response.end(block({ ...SOUP, recipeIngredient: [`${'<div>'.repeat(3_990)}1 egg`] }));
+  });
+  assert.deepEqual((await read()).recipe.recipeIngredient, ['1 egg']);
 });

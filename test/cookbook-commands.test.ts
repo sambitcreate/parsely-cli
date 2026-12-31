@@ -415,6 +415,17 @@ test('a stop signal ends a command at once', async (t) => {
     child.kill(signal);
     assert.equal(await exited, expected);
   }
+
+  // Taking this page apart needs far longer than the test.
+  const file = path.join(configDir, 'deep.html');
+  fs.writeFileSync(file, `<title>Deep</title>${'<ul><li>'.repeat(200_000)}`);
+  const child = spawn(process.execPath, ['--import', 'tsx', cliPath, file, '--no-save'], { cwd: path.dirname(cliPath), env });
+  const exited = new Promise((resolve) => { child.once('exit', resolve); });
+  await new Promise((resolve) => { setTimeout(resolve, 2_500); });
+  child.kill('SIGTERM');
+  const slow = setTimeout(() => child.kill('SIGKILL'), 3_000);
+  assert.equal(await exited, 143);
+  clearTimeout(slow);
 });
 
 /** Runs the installed command, as a script would. */

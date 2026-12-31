@@ -21,6 +21,14 @@ export class UnsafeRedirectError extends Error {
   }
 }
 
+/** An answer with a status that a `Response` cannot hold, such as 999. */
+export class UnknownStatusError extends Error {
+  constructor(readonly status: number) {
+    super(`HTTP ${status}`);
+    this.name = 'UnknownStatusError';
+  }
+}
+
 export type SafePublicFetchInit = {
   method?: 'GET' | 'HEAD';
   headers?: Record<string, string>;
@@ -135,6 +143,7 @@ export async function safePublicFetch(
 
         try {
           const status = res.statusCode ?? 0;
+          if (status > 599) throw new UnknownStatusError(status);
           const hasNoBody = init.method === 'HEAD' || [204, 205, 304].includes(status);
           const response = new Response(
             hasNoBody ? null : (Readable.toWeb(res) as ReadableStream),

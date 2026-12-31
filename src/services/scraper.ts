@@ -8,10 +8,11 @@ import {
   normalizeRecipeUrl,
   sanitizeTerminalText,
 } from '../utils/helpers.js';
-import { containsBrowserChallenge, extractRecipeFromHtml } from './page-recipe.js';
+import { readRecipeInPage } from './page-reader.js';
+import { containsBrowserChallenge } from './page-recipe.js';
 import { startBrowserProxy, type BrowserProxy } from '../utils/browser-proxy.js';
 import { CliError, EXIT_CODES } from '../utils/errors.js';
-import { safePublicFetchWithRedirects, UnsafeRedirectError } from '../utils/ssrf.js';
+import { safePublicFetchWithRedirects, UnknownStatusError, UnsafeRedirectError } from '../utils/ssrf.js';
 
 /* ------------------------------------------------------------------ */
 /*  Types                                                              */
@@ -293,7 +294,7 @@ function statusError(status: number): ScrapeError | undefined {
   if (status === 404 || status === 410) {
     return new ScrapeError(`This page does not exist (HTTP ${status}). Check the link.`, 'missing');
   }
-  if (status >= 500) {
+  if (status >= 500 && status < 600) {
     return new ScrapeError(`The site has a problem right now (HTTP ${status}). Try again later.`, 'unavailable', { tryLater: true });
   }
   return new ScrapeError(`The site refused to show this page to this computer (HTTP ${status}).`, 'refused', { tryLater: status === 429 });
@@ -349,6 +350,15 @@ function decodePage(body: Buffer, contentType: string): string {
   }
 }
 
+async function readPage(html: string, pageUrl: string, signal: AbortSignal): Promise<Recipe | null> {
+  try {
+    return await readRecipeInPage(html, pageUrl, signal);
+  } catch (error) {
+    if (signal.aborted) throw error;
+    throw new ScrapeError('This page could not be read.', 'unreadable');
+  }
+}
+
 /** Download a page without a browser and read the recipe in it. */
 async function readDownload(url: string, timeoutMs: number, signal?: AbortSignal): Promise<Recipe> {
   const { signal: timedSignal, cleanup } = createTimedSignal(signal, timeoutMs);
@@ -375,7 +385,7 @@ async function readDownload(url: string, timeoutMs: number, signal?: AbortSignal
     }
 
     const html = decodePage(await readBody(response), contentType);
-    const recipe = extractRecipeFromHtml(html, result.finalUrl);
+    const recipe = await readPage(html, result.finalUrl, timedSignal);
     if (recipe && countRows(recipe) > 0) return recipe;
     throw noRecipeError(html);
   } catch (error) {
@@ -383,7 +393,7 @@ async function readDownload(url: string, timeoutMs: number, signal?: AbortSignal
     if (timedSignal.aborted) throw timeoutError();
     if (error instanceof ScrapeError) throw error;
     if (error instanceof UnsafeRedirectError) throw new ScrapeError(error.message, 'blocked');
-    throw connectionError(error, url);
+    throw error instanceof UnknownStatusError ? statusError(error.status)! : connectionError(error, url);
   } finally {
     cleanup();
     void response?.body?.cancel().catch(() => undefined);
@@ -479,7 +489,7 @@ async function readWithChrome(
         // The page is on its way to another one, as after a browser check.
         if (!browser?.connected || !/context|navigat/i.test(errorText(error))) throw error;
       }
-      recipe = extractRecipeFromHtml(html, page.url());
+      recipe = await readPage(html, page.url(), timedSignal);
       return recipe !== null && isComplete(recipe);
     };
 
