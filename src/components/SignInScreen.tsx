@@ -72,7 +72,8 @@ export function SignInScreen({ width, height, title, initialKey, keysPage, openP
 
   const { current } = editor;
   const submit = useCallback(async () => {
-    const apiKey = current().trim();
+    // A key has no white space, but gets some when it was wrapped.
+    const apiKey = current().replace(/\s+/g, '');
     const task = apiKey ? 'checking' : 'opening';
     if (busy.current === 'checking' || busy.current === task) return;
     busy.current = task;

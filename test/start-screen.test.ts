@@ -70,6 +70,16 @@ test('a rejected PARSELY_API_KEY is explained, because a saved key would not be 
   assert.deepEqual(fs.readdirSync(dir), []);
 });
 
+test('a key that was wrapped over several lines still signs in', async (t) => {
+  const wrapped = `${API_KEY.slice(0, 30)}\n${API_KEY.slice(30)}`;
+  for (const keys of [[wrapped, ENTER], [CTRL_L, wrapped, ENTER]]) {
+    const { press, see } = await startApp(t, { signedIn: false });
+    await see(/Not signed in/);
+    await press(...keys);
+    await see(/Signed in[^]*Miso salmon/);
+  }
+});
+
 test('a recipe that cannot be read keeps the typed link for another try', async (t) => {
   const { press, see } = await startApp(t);
   await see(/Miso salmon/);

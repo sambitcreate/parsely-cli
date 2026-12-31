@@ -24,7 +24,8 @@ test('sanitizeTerminalText removes hidden and reordering characters, and keeps e
   }
 });
 
-test('sanitizeSingleLineInput removes carriage returns and newlines', () => {
+test('sanitizeSingleLineInput keeps words on separate lines apart', () => {
+  assert.equal(sanitizeSingleLineInput('\nhttps://example.com/recipe\r\n\r\nIt is great\r'), 'https://example.com/recipe It is great');
   assert.equal(
     sanitizeSingleLineInput('https://example.com/recipe\r\n'),
     'https://example.com/recipe',

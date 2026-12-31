@@ -67,7 +67,7 @@ export function sanitizeJsonStrings<T>(value: T): T {
 }
 
 export function sanitizeSingleLineInput(input: string): string {
-  return input.replace(/[\r\n]+/g, '');
+  return input.replace(/^[\r\n]+|[\r\n]+$/g, '').replace(/[\r\n]+/g, ' ');
 }
 
 /** Redirect and reader links that carry the real address in a parameter. */
