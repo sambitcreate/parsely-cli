@@ -869,3 +869,32 @@ test('a step name that only counts is left out in every language, and a second h
   assert.equal(step('Make the dough', 'Combine the following: flour, salt.'), 'Make the dough: Combine the following: flour, salt.');
   assert.equal(step('Saut\u00e9 onions', 'Saute onions for a minute.'), 'Saute onions for a minute.');
 });
+
+test('recipe data in the attributes of the page is read when there is no other', () => {
+  const html = `<div itemscope itemtype="http://schema.org/WebPage"><h1 itemprop="name">Best of the week</h1>
+    <article itemscope itemtype="https://schema.org/Recipe">
+      <h2 itemprop="name">Pea <b>soup</b></h2>
+      <div itemprop="author" itemscope itemtype="https://schema.org/Person"><span itemprop="name">Ann</span></div>
+      <meta itemprop="recipeYield" content="4 bowls"><time itemprop="cookTime" datetime="PT20M">20 minutes</time>
+      <img itemprop="image" src="/soup.jpg"><span itemprop="recipeCategory">Soups</span>
+      <div itemprop="aggregateRating" itemscope><span itemprop="ratingValue">4.5</span></div>
+      <ul><li itemprop="recipeIngredient">500 g peas</li><li itemprop="recipeIngredient">1 onion</li></ul>
+      <div itemprop="recipeInstructions"><ol><li>Chop.</li><li>Boil.</li></ol></div>
+    </article></div>`;
+  const recipe = extractRecipeFromHtml(html, 'https://example.com/soup');
+  assert.deepEqual(
+    [recipe?.name, recipe?.yieldText, recipe?.servings, recipe?.cookTime, recipe?.imageUrl, recipe?.tags, recipe?.rating],
+    ['Pea soup', '4 bowls', 4, 20, 'https://example.com/soup.jpg', ['Soups'], 4.5],
+  );
+  assert.deepEqual(recipe?.recipeIngredient, ['500 g peas', '1 onion']);
+  assert.deepEqual(recipe?.recipeInstructions, ['Chop.', 'Boil.']);
+
+  const steps = extractRecipeFromHtml(`<div itemscope itemtype="https://schema.org/Recipe"><b itemprop="name">Tea</b>
+    <div itemprop="recipeInstructions" itemscope itemtype="https://schema.org/HowToStep"><p itemprop="text">Boil water.</p></div>
+    <div itemprop="recipeInstructions" itemscope itemtype="https://schema.org/HowToStep"><p itemprop="text">Pour.</p></div></div>`);
+  assert.deepEqual(steps?.recipeInstructions, ['Boil water.', 'Pour.']);
+
+  // Recipe data in a script is more complete, so it wins.
+  const both = `<script type="application/ld+json">{"@type":"Recipe","name":"From data"}</script>${html}`;
+  assert.equal(extractRecipeFromHtml(both)?.name, 'From data');
+});

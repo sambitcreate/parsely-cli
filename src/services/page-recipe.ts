@@ -620,6 +620,21 @@ function findIngredientRowSections(
   return found;
 }
 
+/** An item that the page describes with `itemprop` attributes, as if it were recipe data in a script. */
+function readMicrodata($: cheerio.CheerioAPI, scope: ReturnType<cheerio.CheerioAPI>): JsonLdNode {
+  const node: Record<string, unknown[]> = {};
+  scope.find('[itemprop]').each((_index, element) => {
+    const found = $(element);
+    if (found.parent().closest('[itemscope]')[0] !== scope[0]) return;
+    const value = found.attr('itemscope') !== undefined
+      ? readMicrodata($, found)
+      : found.attr('content') ?? found.attr('datetime') ?? found.attr('src') ?? found.attr('href') ?? found.html();
+    for (const name of (found.attr('itemprop') ?? '').split(/\s+/)) (node[name] ??= []).push(value);
+  });
+  const single = Object.entries(node).map(([name, values]) => [name, values.length > 1 ? values : values[0]]);
+  return { ...Object.fromEntries(single), '@type': scope.attr('itemtype') };
+}
+
 /** `pageUrl` resolves relative image addresses; a local file has none. */
 export function extractRecipeFromHtml(html: string, pageUrl?: string): Recipe | null {
   const $ = cheerio.load(html);
@@ -636,6 +651,11 @@ export function extractRecipeFromHtml(html: string, pageUrl?: string): Recipe | 
   });
 
   const { recipes, nodesById } = collectJsonLd(scripts);
+  if (recipes.length === 0) {
+    $('[itemscope][itemtype]').each((_index, element) => {
+      if (isRecipeType($(element).attr('itemtype'))) recipes.push(readMicrodata($, $(element)));
+    });
+  }
   const recipe = pickRecipe(recipes, recipes.length > 1 ? findPageTitles($) : []);
   if (!recipe) return null;
 
