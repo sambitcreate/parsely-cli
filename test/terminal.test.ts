@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { PassThrough } from 'node:stream';
 import {
+  createKeyReader,
   createFrameWriter,
   createSynchronizedWriteProxy,
   getRenderableHeight,
@@ -184,6 +185,12 @@ test('shouldUseDisplayPalette defaults and overrides behave as expected', () => 
   assert.equal(shouldUseDisplayPalette({ TERM_PROGRAM: 'Apple_Terminal', PARSELY_DISPLAY_PALETTE: '1' }), true);
 });
 
+test('NO_COLOR leaves the background of the terminal alone', () => {
+  assert.equal(shouldUseDisplayPalette({ NO_COLOR: '1', TERM_PROGRAM: 'ghostty' }), false);
+  assert.equal(shouldUseDisplayPalette({ NO_COLOR: '1', PARSELY_DISPLAY_PALETTE: '1' }), false);
+  assert.equal(shouldUseDisplayPalette({ NO_COLOR: '', TERM_PROGRAM: 'ghostty' }), true);
+});
+
 test('shouldUseDisplayPalette applies override and blocking precedence correctly', () => {
   assert.equal(
     shouldUseDisplayPalette({
@@ -323,4 +330,25 @@ test('createFrameWriter passes other sequences through and tells Ink there is on
   ink.write('\u001B[?25l');
   assert.equal(writes.pop(), '\u001B[?25l');
   assert.equal(ink.rows, 4);
+});
+
+test('createKeyReader hands on keys that arrived together one by one, and pasted text whole', () => {
+  const stdin = new PassThrough();
+  const keys = createKeyReader(stdin as unknown as NodeJS.ReadStream);
+  const read = (chunk: string) => {
+    stdin.write(chunk);
+    const pieces: string[] = [];
+    for (let piece = keys.read(); piece !== null; piece = keys.read()) pieces.push(String(piece));
+    return pieces;
+  };
+  const [up, down, pageDown] = ['\u001B[A', '\u001BOB', '\u001B[6~'];
+  assert.deepEqual(read(down.repeat(3)), [down, down, down]);
+  assert.deepEqual(read(`${up}jj${pageDown}\r`), [up, 'jj', pageDown, '\r']);
+  assert.deepEqual(read('\u007F\u007Fab\u0003'), ['\u007F', '\u007F', 'ab', '\u0003']);
+  assert.deepEqual(read('1 leek\r\n2\tcarrots'), ['1 leek\r\n2\tcarrots']);
+  assert.deepEqual(read('\u001B'), ['\u001B']);
+  // Alt with a letter, and Escape pressed twice.
+  assert.deepEqual(read('\u001Bq'), ['\u001Bq']);
+  assert.deepEqual(read('\u001B\u001B'), ['\u001B', '\u001B']);
+  assert.deepEqual(read('\u001Bsoup'), ['\u001B', 'soup']);
 });
