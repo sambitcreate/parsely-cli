@@ -67,8 +67,10 @@ const HELP_TEXT = `
     Run \`parsely login\` and paste a personal Parsely API key (parsely_mcp_v1_...),
     pipe the key in on stdin, or set the PARSELY_API_KEY environment variable.
     A stored key is only sent to the server you logged in to.
-    Unauthenticated public URLs fall back to local structured HTML/JSON-LD extraction,
-    then to OpenAI when OPENAI_API_KEY is set (or stored in ~/.config/parsely/.env).
+
+  READING LINKS
+    This computer reads the page: from a plain download, or with Chrome when that is not
+    enough. If it finds no complete recipe and you are logged in, Parsely reads the link.
 
   EXIT CODES
     0  Success
@@ -77,6 +79,7 @@ const HELP_TEXT = `
     3  Not logged in, or the key is malformed, rejected, read-only, or for another server
     4  Recipe or folder not found
     5  Conflict: the recipe changed since you read it, or the folder name is taken
+    6  Temporary, try again later: a limit was reached, or a site or Parsely did not answer
     Results go to stdout; messages and errors go to stderr.
 
   TUI SHORTCUTS
