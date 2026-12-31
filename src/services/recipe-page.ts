@@ -5,6 +5,15 @@ function minutes(value: number): string | undefined {
   return value > 0 ? `PT${value}M` : undefined;
 }
 
+/** Parsely takes the first number for the servings, which in "1 loaf, 10 servings" is another one. */
+function yields({ servings, yieldText }: Recipe): string[] {
+  if (!(servings > 0)) return yieldText ? [yieldText] : [];
+  if (!yieldText) return [String(servings)];
+  const first = Number(/\d+(?:\.\d+)?/.exec(yieldText)?.[0]);
+  // Parsely keeps the first wording it can count, so the words come before the bare number.
+  return first === servings ? [yieldText, String(servings)] : [`${servings} servings (${yieldText})`];
+}
+
 /** Puts neighbouring rows of one section in a group. Rows outside a section stand alone. */
 function grouped<T>(rows: RecipeRow[], toItem: (text: string) => T): object[] {
   const items: Array<T | { '@type': 'HowToSection'; name: string; itemListElement: T[] }> = [];
@@ -42,8 +51,7 @@ export function recipePage(recipe: Recipe): string {
     prepTime: minutes(recipe.prepTime),
     cookTime: minutes(recipe.cookTime),
     totalTime: minutes(recipe.totalTime),
-    // Parsely keeps the first wording it can count, so the words come before the bare number.
-    recipeYield: [recipe.yieldText, recipe.servings > 0 ? String(recipe.servings) : undefined].filter(Boolean),
+    recipeYield: yields(recipe),
     keywords: recipe.tags,
     recipeIngredient: grouped(ingredientRows(recipe), (text) => text),
     recipeInstructions: grouped(instructionRows(recipe), (text) => ({ '@type': 'HowToStep', text })),

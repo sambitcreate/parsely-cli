@@ -16,13 +16,18 @@ const COUNT = new RegExp(
   'iu',
 );
 
+/** "1 loaf, 10 servings" and "2 loaves (serves 12)" are for 10 and 12. */
+const PEOPLE = new RegExp(
+  String.raw`(?:${COUNT.source.replace(/\?<(?:only|whole|part|dozen)>/g, '?:')})(?:\s?(?:[-–/]|to|or)\s?\d+)?\s?(?:servings?\b|people\b|persons?\b|portions?\b)`
+  + String.raw`|\b(?:serves|servings?:|for)\s\d.*`,
+  'iu',
+);
+
 /** How many a text such as "Serves 4" or "2 dozen rolls" says. 0 when it does not say. */
 export function countServings(text: string): number {
   // "one 9-inch tart" and "1200 x 800" are sizes, not counts.
-  const { whole, part, only, dozen } = text
-    .replace(/(?<=\d),(?=\d{3}(?!\d))/g, '')
-    .replace(SIZES, ' ')
-    .match(COUNT)?.groups ?? {};
+  const counted = text.replace(/(?<=\d),(?=\d{3}(?!\d))/g, '').replace(SIZES, ' ');
+  const { whole, part, only, dozen } = (counted.match(PEOPLE)?.[0] ?? counted).match(COUNT)?.groups ?? {};
   const count = Number(whole ?? 0) + (FRACTIONS[part ?? only ?? ''] ?? 0);
   return Number.isFinite(count) ? count * (dozen ? 12 : 1) : 0;
 }

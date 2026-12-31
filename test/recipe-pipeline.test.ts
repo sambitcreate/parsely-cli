@@ -384,6 +384,22 @@ test('a big saved web page is read here, and only the recipe is sent', async (t)
   assert.equal(server.parses.length, count, 'nothing is sent when it is not to be saved');
 });
 
+test('Parsely counts the same servings as this computer', async (t) => {
+  const { server, dir, read } = await setUp(t);
+  for (const [recipeYield, servings, yieldText] of [
+    ['1 loaf, 10 servings', 10, '10 servings (1 loaf, 10 servings)'],
+    ['Makes 2 dozen', 24, '24 servings (Makes 2 dozen)'],
+    [['Makes 1 pie', '8 servings'], 8, '8 servings (Makes 1 pie)'],
+    ['Serves 4 to 6', 4, 'Serves 4 to 6'],
+  ] as const) {
+    const file = path.join(dir, 'pie.html');
+    fs.writeFileSync(file, page({ ...soup, recipeYield }));
+    const { recipe, recipeId } = await read(file, new Error('unused'), { save: true });
+    assert.deepEqual([recipe.servings, recipe.yieldText], [servings, yieldText]);
+    assert.equal(server.recipes.get(recipeId!)?.servings, servings);
+  }
+});
+
 test('the tags, rating, notes and serving size of a page are saved with the recipe', async (t) => {
   const { server, dir, read } = await setUp(t);
   const file = path.join(dir, 'soup.html');

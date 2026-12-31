@@ -898,3 +898,11 @@ test('recipe data in the attributes of the page is read when there is no other',
   const both = `<script type="application/ld+json">{"@type":"Recipe","name":"From data"}</script>${html}`;
   assert.equal(extractRecipeFromHtml(both)?.name, 'From data');
 });
+
+test('servings are the number of people, not the number of loaves before it', () => {
+  for (const [recipeYield, servings] of [
+    ['1 loaf, 10 serving(s)', 10], ['2 loaves (serves 12)', 12], ['1 pie (8 portions)', 8], ['3 cups, for 6 people', 6],
+    ['4 servings, 2 cups each', 4], ['2 to 3 servings', 2], ['1 loaf (16 pieces)', 1], ['10 - 12 serving(s)', 10],
+    ['1 1/2 servings', 1.5], ['Serves 4 to 6', 4], ['2 dozen servings', 24],
+  ] as const) assert.equal(recipeFrom({ recipeYield })?.servings, servings, recipeYield);
+});
