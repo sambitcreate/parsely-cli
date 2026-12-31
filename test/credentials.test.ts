@@ -7,6 +7,7 @@ import { PassThrough } from 'node:stream';
 import { runCliCommand } from '../src/cli-commands.js';
 import {
   clearCredentials,
+  getCredentialsFilePath,
   isValidParselyApiKey,
   loadCredentials,
   maskApiKey,
@@ -341,4 +342,14 @@ test('logout reports a keychain tool that fails, and ignores one that is not ins
     await setupKeychain(t, 'linux', null).logout(),
     { exitCode: 0, out: 'You were not signed in. No stored key was found.\n', err: '' },
   );
+});
+
+test('a config folder that is not an absolute path is ignored, so the key never lands in the current folder', () => {
+  for (const folder of ['conf', '~/.config', './x']) {
+    assert.equal(
+      getCredentialsFilePath({ XDG_CONFIG_HOME: folder }),
+      path.join(os.homedir(), '.config', 'parsely', 'credentials.json'),
+    );
+  }
+  assert.equal(getCredentialsFilePath({ XDG_CONFIG_HOME: '/etc/xdg' }), '/etc/xdg/parsely/credentials.json');
 });

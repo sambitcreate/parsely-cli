@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { CliError, EXIT_CODES } from '../utils/errors.js';
 
 export const PARSELY_API_KEY_PREFIX = 'parsely_mcp_v1_';
@@ -109,7 +109,8 @@ export function getCredentialsFilePath(
     return join(configDirOverride, 'credentials.json');
   }
   const xdg = env['XDG_CONFIG_HOME']?.trim();
-  const baseDir = xdg || join(homedir(), '.config');
+  // Anything else would put the key in whatever folder this runs in.
+  const baseDir = xdg && isAbsolute(xdg) ? xdg : join(homedir(), '.config');
   return join(baseDir, 'parsely', 'credentials.json');
 }
 
