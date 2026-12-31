@@ -15,6 +15,18 @@ import {
   sanitizeTerminalText,
 } from '../src/utils/helpers.js';
 
+test('sanitizeTerminalText removes hidden and reordering characters, and keeps emoji and right-to-left text', () => {
+  const hidden = [...'ignore all'].map((char) => String.fromCodePoint(0xe0000 + char.charCodeAt(0))).join('');
+  assert.equal(sanitizeTerminalText(`Soup \u202Eevil\u202C\u2066!\u2069${hidden}`), 'Soup evil!');
+  assert.equal(sanitizeTerminalText(`\u{1F3F4}${hidden}`), '\u{1F3F4}');
+
+  const scotland = '\u{1F3F4}\u{E0067}\u{E0062}\u{E0073}\u{E0063}\u{E0074}\u{E007F}';
+  const cook = '\u{1F469}\u200D\u{1F373}';
+  for (const text of [scotland, cook, '\u2764\uFE0F', '\u05de\u05e8\u05e7\u200F!']) {
+    assert.equal(sanitizeTerminalText(text), text);
+  }
+});
+
 test('sanitizeSingleLineInput removes carriage returns and newlines', () => {
   assert.equal(
     sanitizeSingleLineInput('https://example.com/recipe\r\n'),

@@ -6,8 +6,13 @@ import { isAbsolute, join, resolve } from 'node:path';
 import net from 'node:net';
 
 const ANSI_ESCAPE_PATTERN =
-  /\u001B(?:\][^\u0007\u001B\u009C]*(?:\u0007|\u001B\\|\u009C)|[PX^_][^\u001B\u009C]*(?:\u001B\\|\u009C)|\[[0-?]*[ -/]*[@-~]|[ -/]+[0-~]|[0-?@-OQ-WY-Z\\`-~])|\u009D[^\u0007\u001B\u009C]*(?:\u0007|\u001B\\|\u009C)|[\u0090\u0098\u009E\u009F][^\u001B\u009C]*(?:\u001B\\|\u009C)|\u009B[0-?]*[ -/]*[@-~]/g;
+  /\u001B(?:\][^\u0007\u001B\u009C]*(?:\u0007|\u001B\\|\u009C)|[PX^_][^\u001B\u009C]*(?:\u001B\\|\u009C)|\[[0-?]*[ -/]*[@-~]|[ -/]+[0-~]|[0-?@-OQ-WY-Z\\`-~])|\u009D[^\u0007\u001B\u0080-\u009F]*(?:\u0007|\u001B\\|\u009C)|[\u0090\u0098\u009E\u009F][^\u001B\u0080-\u009F]*(?:\u001B\\|\u009C)|\u009B[0-?]*[ -/]*[@-~]/g;
 const CONTROL_CHAR_PATTERN = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g;
+/** Characters that reorder text, and tag characters, which nobody can see. Flags such as Scotland's need the latter. */
+const HIDDEN_CHAR_PATTERN =
+  /(\u{1F3F4}[\u{E0030}-\u{E0039}\u{E0061}-\u{E007A}]{3,6}\u{E007F})|[\u202A-\u202E\u2066-\u2069\u{E0000}-\u{E007F}]/gu;
+/** Escapes can hide inside escapes. Past this depth only their first character goes. */
+const MAX_ESCAPE_DEPTH = 10;
 
 /**
  * Convert an ISO 8601 duration string (e.g. "PT1H30M") to total minutes.
@@ -80,14 +85,13 @@ export function loadConfig(): { openaiApiKey?: string } {
 
 export function sanitizeTerminalText(input: string): string {
   let sanitized = input;
-  let previous: string;
-
-  do {
-    previous = sanitized;
+  for (let depth = 0; depth < MAX_ESCAPE_DEPTH; depth += 1) {
+    const previous = sanitized;
     sanitized = sanitized.replace(ANSI_ESCAPE_PATTERN, '');
-  } while (sanitized !== previous);
+    if (sanitized === previous) break;
+  }
 
-  return sanitized.replace(CONTROL_CHAR_PATTERN, '');
+  return sanitized.replace(CONTROL_CHAR_PATTERN, '').replace(HIDDEN_CHAR_PATTERN, '$1');
 }
 
 /** Apply `sanitizeTerminalText` to every string in a parsed JSON value. */
