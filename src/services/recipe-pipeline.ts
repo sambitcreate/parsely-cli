@@ -34,7 +34,6 @@ export interface ParsePipelineOptions extends AccountOptions {
   signal?: AbortSignal;
   cwd?: string;
   stdin?: Readable;
-  stdinIsTTY?: boolean;
   scrapeLocalUrl?: typeof scrapeRecipe;
 }
 
@@ -169,7 +168,7 @@ export async function resolveAndParseRecipe(
   rawInput: string | undefined,
   options: ParsePipelineOptions = {},
 ): Promise<ParsePipelineResult> {
-  let classified = classifyRecipeInput(rawInput, { cwd: options.cwd, stdinIsTTY: options.stdinIsTTY });
+  let classified = classifyRecipeInput(rawInput, { cwd: options.cwd });
   const { onStatus, signal } = options;
   let save = options.save ?? false;
   const client = connect(options);

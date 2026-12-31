@@ -69,7 +69,7 @@ test('classifyRecipeInput and readLocalInputPayload handle stdin, markdown, and 
   const dir = createTempDir();
   try {
     assert.deepEqual(classifyRecipeInput('-'), { type: 'stdin' });
-    assert.deepEqual(classifyRecipeInput(undefined, { stdinIsTTY: false }), { type: 'stdin' });
+    assert.throws(() => classifyRecipeInput(undefined), /Give a recipe link or file/);
 
     const stdinPayload = await readLocalInputPayload(
       { type: 'stdin' },

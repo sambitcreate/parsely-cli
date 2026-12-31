@@ -104,18 +104,18 @@ function parseDataUri(raw: string): ClassifiedRecipeInput {
 
 export function classifyRecipeInput(
   rawInput: string | undefined,
-  options: { cwd?: string; fileExists?: (path: string) => boolean; stdinIsTTY?: boolean } = {},
+  options: { cwd?: string; fileExists?: (path: string) => boolean } = {},
 ): ClassifiedRecipeInput {
   const exists = options.fileExists ?? existsSync;
   const cwd = options.cwd ?? process.cwd();
   const trimmed = rawInput?.trim() ?? '';
 
-  if (trimmed === '-' || (!trimmed && options.stdinIsTTY === false)) {
+  if (trimmed === '-') {
     return { type: 'stdin' };
   }
 
   if (!trimmed) {
-    throw new CliError('Give a recipe link or file. See `parsely help`.', EXIT_CODES.usage);
+    throw new CliError('Give a recipe link or file, or "-" for stdin. See `parsely help`.', EXIT_CODES.usage);
   }
 
   if (trimmed.includes(PARSELY_API_KEY_PREFIX)) {

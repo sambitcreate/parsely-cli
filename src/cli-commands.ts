@@ -309,7 +309,6 @@ export async function runCliCommand(
     apiUrl: command.apiUrl,
     cwd,
     stdin,
-    stdinIsTTY,
     credentialOptions: credOpts,
     fetchImpl: options.fetchImpl,
     scrapeLocalUrl: options.scrapeLocalUrl,

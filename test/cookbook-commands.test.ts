@@ -495,6 +495,20 @@ test('the installed command tells scripts what went wrong with an exit code, a s
   assert.equal(server.recipes.size, 1);
 });
 
+test('without a link or a file it ends at once, also when stdin stays open', async (t) => {
+  const { configDir } = await setup(t);
+  const child = spawn(process.execPath, ['--import', 'tsx', cliPath, '--json'], {
+    cwd: path.dirname(cliPath), env: { PATH: process.env['PATH'], HOME: configDir, PARSELY_DISABLE_KEYCHAIN: '1' },
+  });
+  let err = '';
+  child.stderr.on('data', (chunk) => { err += chunk; });
+  const giveUp = setTimeout(() => child.kill('SIGKILL'), 10_000);
+  const code = await new Promise((resolve) => { child.once('close', resolve); });
+  clearTimeout(giveUp);
+  assert.equal(code, 2);
+  assert.match(JSON.parse(err).error.message, /Give a recipe link or file, or "-" for stdin/);
+});
+
 test('a page without a recipe has its own error code', () => {
   const cause = new ScrapeError('No recipe data was found on this page.', 'no-recipe');
   const { code, exitCode } = describeError(new ReadingError(cause.message, { noRecipe: true }, cause));
