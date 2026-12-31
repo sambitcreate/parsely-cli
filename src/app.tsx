@@ -21,6 +21,7 @@ import {
 import {
   resolveAndParseRecipe,
   saveDisplayedRecipe,
+  type ParsePipelineOptions,
   type ParsePipelineResult,
 } from './services/recipe-pipeline.js';
 import { findChrome, type Recipe, type ScrapeStatus } from './services/scraper.js';
@@ -57,11 +58,11 @@ export interface AppProps {
   onSaveRecipe?: (context: {
     recipe: Recipe;
     classified?: ParsePipelineResult['classified'];
-    localPayload?: ParsePipelineResult['localPayload'];
     sourceUrl?: string;
   }) => Promise<{ recipeId?: string; isPrivate: boolean }>;
   onCopyRecipe?: (recipe: Recipe) => void;
   onExportRecipe?: (recipe: Recipe) => string;
+  scrapeLocalUrl?: ParsePipelineOptions['scrapeLocalUrl'];
 }
 
 /** Signing in again stays with the server of the last sign-in. */
@@ -86,6 +87,7 @@ export function App({
   onSaveRecipe,
   onCopyRecipe,
   onExportRecipe,
+  scrapeLocalUrl,
 }: AppProps) {
   const { exit } = useApp();
   const { width, height } = useTerminalViewport();
@@ -207,6 +209,7 @@ export function App({
           setScrapeStatus(status);
         },
         signal: controller.signal,
+        scrapeLocalUrl,
       });
 
       if (controller.signal.aborted || activeScrapeController.current !== controller) {
@@ -235,7 +238,7 @@ export function App({
         activeScrapeController.current = null;
       }
     }
-  }, [apiUrl, folder, noteAuthError, startRequest]);
+  }, [apiUrl, folder, noteAuthError, scrapeLocalUrl, startRequest]);
 
   const handleOpen = useCallback(async (summary: CookbookRecipeSummary) => {
     if (!client.current) return;
@@ -313,7 +316,6 @@ export function App({
       const context = {
         recipe,
         classified: lastParseResult.current?.classified,
-        localPayload: lastParseResult.current?.localPayload,
         sourceUrl: currentUrl || recipe.originalUrl,
       };
       const saved = onSaveRecipe

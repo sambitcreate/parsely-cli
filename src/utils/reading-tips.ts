@@ -5,6 +5,8 @@ export function readingTips(
   error: unknown,
   { readHere, signedIn, hasChrome }: { readHere: boolean; signedIn: boolean; hasChrome: boolean },
 ): string[] {
+  // Parsely's errors say what to do themselves, except that a page has no recipe.
+  if (error instanceof ParselyApiError && error.status !== 422) return [];
   if (readHere) {
     return [
       'Try a link that opens one full recipe, with ingredients and steps.',
@@ -12,8 +14,7 @@ export function readingTips(
       ...(signedIn ? [] : ['Press esc, then ctrl+l, to sign in. Parsely can read more pages.']),
     ];
   }
-  // Parsely read the page and found no recipe. Its other errors say what to do themselves.
-  return error instanceof ParselyApiError && error.status === 422
+  return error instanceof ParselyApiError
     ? ['Try a link that opens one full recipe, with ingredients and steps.']
     : [];
 }

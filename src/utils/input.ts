@@ -8,6 +8,8 @@ import { isValidParselyApiKey } from '../services/credentials.js';
 import type { MultimodalKind, MultimodalParsePayload } from '../services/parsely-client.js';
 
 export const MAX_LOCAL_TEXT_BYTES = 200 * 1024; // 200 KB
+/** Web pages and recipe data are read on this computer first, so they can be larger than what the server takes. */
+const MAX_LOCAL_PAGE_BYTES = 5 * 1024 * 1024;
 export const MAX_LOCAL_BINARY_BYTES = 4 * 1024 * 1024; // 4 MB, the server's limit
 
 export type ClassifiedRecipeInput =
@@ -210,6 +212,12 @@ export async function readStreamToBuffer(
   return Buffer.concat(chunks);
 }
 
+function sizeLimit(kind: MultimodalKind): { bytes: number; label: string } {
+  const bytes = kind === 'image' || kind === 'pdf' ? MAX_LOCAL_BINARY_BYTES
+    : kind === 'html' || kind === 'json' ? MAX_LOCAL_PAGE_BYTES : MAX_LOCAL_TEXT_BYTES;
+  return { bytes, label: bytes >= 1024 * 1024 ? `${bytes / (1024 * 1024)} MB` : `${bytes / 1024} KB` };
+}
+
 function detectTextKindFromContent(text: string): { kind: MultimodalKind; mimeType: string } {
   const trimmed = text.trim();
   if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
@@ -234,7 +242,7 @@ export async function readLocalInputPayload(
   stdinStream: Readable = process.stdin,
 ): Promise<MultimodalParsePayload> {
   if (classified.type === 'stdin') {
-    const buffer = await readStreamToBuffer(stdinStream, MAX_LOCAL_TEXT_BYTES);
+    const buffer = await readStreamToBuffer(stdinStream, MAX_LOCAL_PAGE_BYTES);
     if (buffer.includes(0) || buffer.subarray(0, 5).toString('latin1') === '%PDF-') {
       throw new Error('Stdin accepts text only. Pass images and PDFs as file paths.');
     }
@@ -243,6 +251,8 @@ export async function readLocalInputPayload(
       throw new Error('No recipe content received on stdin.');
     }
     const detected = detectTextKindFromContent(text);
+    const limit = sizeLimit(detected.kind);
+    if (buffer.byteLength > limit.bytes) throw new Error(`Stdin input exceeds the ${limit.label} limit.`);
     return {
       kind: detected.kind,
       mimeType: detected.mimeType,
@@ -251,6 +261,7 @@ export async function readLocalInputPayload(
     };
   }
 
+  const limit = sizeLimit(classified.kind);
   if (classified.type === 'data-uri') {
     const isBinary = classified.kind === 'image' || classified.kind === 'pdf';
     if (isBinary) {
@@ -258,8 +269,8 @@ export async function readLocalInputPayload(
         ? classified.content
         : Buffer.from(classified.content, 'utf8').toString('base64');
       const byteLength = Buffer.from(content, 'base64').byteLength;
-      if (byteLength > MAX_LOCAL_BINARY_BYTES) {
-        throw new Error(`Data URI payload exceeds the ${Math.floor(MAX_LOCAL_BINARY_BYTES / (1024 * 1024))} MB limit.`);
+      if (byteLength > limit.bytes) {
+        throw new Error(`Data URI payload exceeds the ${limit.label} limit.`);
       }
       return {
         kind: classified.kind,
@@ -272,8 +283,8 @@ export async function readLocalInputPayload(
     const text = classified.isBase64
       ? Buffer.from(classified.content, 'base64').toString('utf8')
       : classified.content;
-    if (Buffer.byteLength(text, 'utf8') > MAX_LOCAL_TEXT_BYTES) {
-      throw new Error(`Data URI text exceeds the ${Math.floor(MAX_LOCAL_TEXT_BYTES / 1024)} KB limit.`);
+    if (Buffer.byteLength(text, 'utf8') > limit.bytes) {
+      throw new Error(`Data URI text exceeds the ${limit.label} limit.`);
     }
     return {
       kind: classified.kind,
@@ -286,12 +297,8 @@ export async function readLocalInputPayload(
   // Local file
   const stats = statSync(classified.path);
   const isBinary = classified.kind === 'image' || classified.kind === 'pdf';
-  const maxBytes = isBinary ? MAX_LOCAL_BINARY_BYTES : MAX_LOCAL_TEXT_BYTES;
-  if (stats.size > maxBytes) {
-    const label = isBinary
-      ? `${Math.floor(MAX_LOCAL_BINARY_BYTES / (1024 * 1024))} MB`
-      : `${Math.floor(MAX_LOCAL_TEXT_BYTES / 1024)} KB`;
-    throw new Error(`File "${classified.filename}" exceeds the ${label} limit.`);
+  if (stats.size > limit.bytes) {
+    throw new Error(`File "${classified.filename}" exceeds the ${limit.label} limit.`);
   }
 
   const raw = readFileSync(classified.path);

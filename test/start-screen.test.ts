@@ -326,8 +326,11 @@ test('scrolling, changing the colors, cancelling, and trying again work from the
   await see(/Broil/);
 });
 
+const readNothing = async () => { throw new Error('This page has no recipe.'); };
+
 test('a page without a recipe says so, and does not ask a signed-in person to sign in', async (t) => {
   const { press, see, screen } = await startApp(t, {
+    props: { scrapeLocalUrl: readNothing },
     parse: () => [422, { error: 'This page does not appear to be a standalone recipe.' }],
   });
   await see(/Signed in/);
@@ -336,8 +339,9 @@ test('a page without a recipe says so, and does not ask a signed-in person to si
   assert.doesNotMatch(screen(), /Sign in|Chrome|OPENAI_API_KEY/);
 });
 
-test('too many recipes at once shows only what the server says', async (t) => {
+test('too many recipes at once shows what the server says, without tips', async (t) => {
   const { press, see, screen } = await startApp(t, {
+    props: { scrapeLocalUrl: readNothing },
     parse: () => [429, { error: 'Too many recipes. Try again in 10 minutes.' }],
   });
   await see(/Signed in/);
