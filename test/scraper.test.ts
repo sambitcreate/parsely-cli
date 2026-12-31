@@ -837,3 +837,21 @@ test('safePublicFetch connects to the checked address while preserving Host head
   assert.equal(capturedOptions?.servername, 'recipe.example.test');
   assert.equal((capturedOptions?.headers as Record<string, string>)?.Host, 'recipe.example.test');
 });
+
+test('extractRecipeFromHtml reads tags, ratings on any scale, and notes, and leaves out what is empty', () => {
+  const plain = recipeFrom({});
+  assert.deepEqual([plain?.tags, plain?.rating, plain?.reviewCount, plain?.notes], [undefined, undefined, undefined, undefined]);
+  for (const [aggregateRating, rating, reviewCount] of [
+    [{ ratingValue: 4.6, ratingCount: 19366, reviewCount: 5 }, 4.6, 19366],
+    [{ ratingValue: '8.6', bestRating: 10, reviewCount: '1,149' }, 4.3, 1149],
+    [{ ratingValue: 80, bestRating: 100, worstRating: 0 }, 4, undefined],
+    [{ ratingValue: 4.5, bestRating: 100 }, 4.5, undefined],
+    [{ ratingValue: 0, ratingCount: 0 }, undefined, undefined],
+    [{ ratingValue: 'great' }, undefined, undefined],
+  ] as const) {
+    const recipe = recipeFrom({ aggregateRating });
+    assert.deepEqual([recipe?.rating, recipe?.reviewCount], [rating, reviewCount], JSON.stringify(aggregateRating));
+  }
+  assert.deepEqual(recipeFrom({ keywords: ['One pot, easy', ''], recipeCuisine: 'Thai &amp; Lao' })?.tags, ['One pot, easy', 'Thai & Lao']);
+  assert.equal(recipeFrom({ recipeNotes: 'Notes:\nServe warm.' })?.notes, 'Serve warm.');
+});

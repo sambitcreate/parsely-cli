@@ -253,11 +253,11 @@ const TEXT_LIMIT = 20_000;
 const BLOCK_ELEMENTS = 'br, p, div, li, ul, ol, tr, h1, h2, h3, h4, h5, h6';
 
 /** The text of a value, which may be HTML, with a line for each block in it. */
-function readLines(value: unknown): string[] {
+function readLines(value: unknown, limit = TEXT_LIMIT): string[] {
   if (typeof value !== 'string') return [];
 
   // Half of a character pair makes the HTML parser throw.
-  let text = value.trim().slice(0, TEXT_LIMIT).replace(/\p{Surrogate}/gu, '');
+  let text = value.trim().slice(0, limit).replace(/\p{Surrogate}/gu, '');
   const hasTags = /<[a-z/!]/i.test(text);
   if (hasTags || text.includes('&')) {
     // The source of HTML is often wrapped in the middle of a sentence.
@@ -277,6 +277,66 @@ function splitSoleText(value: unknown): string[] | undefined {
   const [text, ...others] = toList(value);
   if (typeof text !== 'string' || others.length > 0) return undefined;
   return readLines(text).map(tidyRecipeText).filter(Boolean);
+}
+
+/** What the page files the recipe under. A single text holds several, with commas. */
+function readTags({ keywords, recipeCategory, recipeCuisine }: JsonLdNode): string[] | undefined {
+  const tags = new Map<string, string>();
+  for (const value of [keywords, recipeCategory, recipeCuisine]) {
+    for (const item of typeof value === 'string' ? value.split(',') : toList(value)) {
+      const tag = normalizeText(item);
+      if (tag && !tags.has(tag.toLowerCase())) tags.set(tag.toLowerCase(), tag);
+    }
+  }
+  return tags.size > 0 ? [...tags.values()] : undefined;
+}
+
+/** The rating out of five, and how many people gave one. */
+function readRating(value: unknown): Pick<Recipe, 'rating' | 'reviewCount'> {
+  if (!isRecord(value)) return {};
+  const number = (raw: unknown) => {
+    const parsed = Number.parseFloat(String(raw).replace(',', '.'));
+    return Number.isFinite(parsed) ? parsed : undefined;
+  };
+  const rating = number(value.ratingValue);
+  if (!rating || rating < 0) return {};
+  const best = number(value.bestRating) ?? 5;
+  // A rating up to five with another highest rating is mostly out of five all the same. Parsely keeps it too.
+  const worst = number(value.worstRating) ?? (rating > 5 ? 0 : undefined);
+  const scaled = best !== 5 && worst !== undefined && best > worst ? ((rating - worst) / (best - worst)) * 5 : rating;
+  const count = Number.parseInt(String(value.ratingCount ?? value.reviewCount).replace(/[,.\s](?=\d{3}(?!\d))/g, ''), 10);
+  return { rating: Math.round(Math.min(5, Math.max(0, scaled)) * 100) / 100, reviewCount: count > 0 ? count : undefined };
+}
+
+/** Where WP Recipe Maker, Tasty Recipes, Mediavine Create and others put notes. */
+const NOTES = '.wprm-recipe-notes-container, .wprm-recipe-notes, .tasty-recipes-notes, .mv-create-notes, '
+  + '.wpzoom-rcb-notes, .recipe-card-notes, .recipe-notes';
+/** What Parsely keeps of them. */
+const NOTES_LIMIT = 5_000;
+
+function tidyNotes(lines: string[]): string | undefined {
+  const rows = lines.map(tidyRecipeText).filter(Boolean);
+  if (/^(?:(?:recipe|chef|cook)(?:['\u2019]?s)?\s+)?notes?\s*:?$/i.test(rows[0] ?? '')) rows.shift();
+  return rows.join('\n').slice(0, NOTES_LIMIT).trim() || undefined;
+}
+
+/** The notes in the recipe data, or else the longest on the page. */
+function readNotes(data: unknown, $: cheerio.CheerioAPI): string | undefined {
+  const own = tidyNotes(toList(data).flatMap((text) => readLines(text)));
+  if (own) return own;
+
+  let longest: string | undefined;
+  $(NOTES).each((_index, element) => {
+    const notes = $(element).clone();
+    notes.find('script, style, noscript, svg, button, form, iframe').remove();
+    notes.find('ol').each((_list, list) => {
+      $(list).children('li').each((index, item) => { $(item).prepend(`${index + 1}. `); });
+    });
+    // In an element, line ends in the source are only spaces.
+    const text = tidyNotes(readLines(`<p>${notes.html()}</p>`, NOTES_LIMIT * 20));
+    if (text && text.length > (longest?.length ?? 0)) longest = text;
+  });
+  return longest;
 }
 
 function normalizeSectionName(value: unknown): string | undefined {
@@ -411,7 +471,7 @@ function normalizeNutrition(value: unknown): NutritionInfo | null {
   };
 
   const hasAny = Object.values(info).some(Boolean);
-  return hasAny ? info : null;
+  return hasAny ? { ...info, servingSize: pick('servingSize') } : null;
 }
 
 function recipeYield(recipe: Record<string, unknown>): unknown {
@@ -439,6 +499,7 @@ function normalizeRecipe(recipe: Record<string, unknown>): Recipe {
     recipeIngredient: recipeIngredient.length > 0 ? recipeIngredient : undefined,
     recipeInstructions: normalizeInstructions(recipe.recipeInstructions),
     nutrition: normalizeNutrition(recipe.nutrition),
+    tags: readTags(recipe),
     source: 'browser',
   };
 }
@@ -575,6 +636,8 @@ export function extractRecipeFromHtml(html: string, pageUrl?: string): Recipe | 
   return {
     ...normalized,
     yieldText: findYieldText(recipeYield(recipe)),
+    ...readRating(resolveNode(recipe.aggregateRating, nodesById)),
+    notes: readNotes(recipe.recipeNotes, $),
     video: findVideo(recipe.video, nodesById, pageUrl),
     ingredientRowSections,
     imageUrl: findImageUrl(recipe.image, nodesById, pageUrl) ?? findPageImage($, pageUrl),

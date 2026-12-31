@@ -26,6 +26,8 @@ export interface NutritionInfo {
   fiberContent?: string | null;
   sugarContent?: string | null;
   sodiumContent?: string | null;
+  /** What the other amounts are for. */
+  servingSize?: string | null;
 }
 
 export interface RecipeVideoMetadata {

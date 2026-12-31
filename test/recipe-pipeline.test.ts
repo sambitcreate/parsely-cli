@@ -384,6 +384,22 @@ test('a big saved web page is read here, and only the recipe is sent', async (t)
   assert.equal(server.parses.length, count, 'nothing is sent when it is not to be saved');
 });
 
+test('the tags, rating, notes and serving size of a page are saved with the recipe', async (t) => {
+  const { server, dir, read } = await setUp(t);
+  const file = path.join(dir, 'soup.html');
+  fs.writeFileSync(file, `${page({
+    ...soup, keywords: 'leek, Winter', recipeCategory: ['Soup', 'winter'], recipeCuisine: 'French',
+    aggregateRating: { ratingValue: '4,6', ratingCount: '1,204' }, nutrition: { calories: '90 kcal', servingSize: '1 bowl' },
+  })}<div class="wprm-recipe-notes-container"><h3>Notes</h3><div class="wprm-recipe-notes">
+    <p>Freezes <b>well</b>.</p><ol><li>Wash the leek.</li><li>Dry it.</li></ol><script>track()</script></div></div>`);
+  const { recipe, recipeId } = await read(file, new Error('unused'), { save: true });
+
+  assert.deepEqual(server.recipes.get(recipeId!)?.tags, ['leek', 'Winter', 'Soup', 'French']);
+  assert.equal(server.recipes.get(recipeId!)?.notes, 'Freezes well.\n1. Wash the leek.\n2. Dry it.');
+  assert.equal(recipe.rating, 4.6);
+  assert.equal(recipe.nutrition?.servingSize, '1 bowl');
+});
+
 test('files this computer cannot read go to Parsely, up to its limit', async (t) => {
   const { server, dir, read } = await setUp(t);
   const unused = new Error('unused');

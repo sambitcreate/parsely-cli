@@ -210,6 +210,7 @@ export function formatRecipeMarkdown(recipe: Recipe): string {
   if (recipe.nutrition) {
     const { nutrition } = recipe;
     const nutritionLines = ([
+      ['Serving size', nutrition.servingSize],
       ['Calories', nutrition.calories],
       ['Protein', nutrition.proteinContent],
       ['Carbs', nutrition.carbohydrateContent],

@@ -42,6 +42,7 @@ export interface EphemeralRecipePayload {
     fiberContent?: string | null;
     sugarContent?: string | null;
     sodiumContent?: string | null;
+    servingSize?: string | null;
   } | null;
   tags?: string[] | null;
   rating?: number | null;
@@ -92,6 +93,7 @@ export interface CookbookRecipeDetail extends CookbookRecipeSummary {
     fiberContent?: string;
     sugarContent?: string;
     sodiumContent?: string;
+    servingSize?: string;
   } | null;
   difficulty: string | null;
   notes?: string | null;
