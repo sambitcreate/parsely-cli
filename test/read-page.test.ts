@@ -63,6 +63,18 @@ test('a page with a complete recipe is read from the download, without Chrome', 
   assert.equal(recipe.originalUrl, 'http://recipes.example.com/recipes/soup/', 'a short link is saved as the page it leads to');
 });
 
+test('a site is told which program downloads the page', async (t) => {
+  const names: Array<string | undefined> = [];
+  await serveSite(t, (request, response) => {
+    names.push(request.headers['user-agent']);
+    response.end(block(SOUP));
+  });
+  await read();
+  assert.equal(names.length, 1);
+  assert.match(names[0]!, /parsely-cli/);
+  assert.doesNotMatch(names[0]!, /Chrome/);
+});
+
 test('a page in an older character set keeps its fractions', async (t) => {
   const page = block({ ...SOUP, recipeIngredient: ['½ jalapeño'] });
   let header = '';

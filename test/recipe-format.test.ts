@@ -74,6 +74,14 @@ test('a recipe that was read keeps its details in JSON and Markdown', () => {
   assert.match(md, /Calories: 520 kcal/);
 });
 
+test('what a page does not say is null in JSON, not 0', () => {
+  const json = readRecipeJson({ name: 'Toast', prepTime: 0, cookTime: 0, totalTime: 0, servings: 0, source: 'browser' });
+  assert.deepEqual(
+    [json.prepTimeMinutes, json.cookTimeMinutes, json.totalTimeMinutes, json.servings, json.createdAt, json.isPrivate],
+    [null, null, null, null, null, null],
+  );
+});
+
 test('fromMcpRecipeDetail converts cookbook detail to Recipe', () => {
   const recipe = fromMcpRecipeDetail({
     recipeId: 'rec_42',
