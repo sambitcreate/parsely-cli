@@ -99,6 +99,7 @@ function textWords(text: string): string[] {
   return text
     .replace(/[¼-¾⅐-⅞]/gu, ' $&')
     .normalize('NFKD')
+    .replace(/\p{M}+/gu, '')
     .toLowerCase()
     .match(/[\p{L}\p{N}]+/gu) ?? [];
 }
@@ -344,10 +345,18 @@ function normalizeSectionName(value: unknown): string | undefined {
   return name && !/^ingredients?$/iu.test(name) ? name : undefined;
 }
 
-/** Put the heading of a step before its text, unless the text repeats it or it only counts. */
+/** "Step 1", "\u00c9tape 1", "Paso n.\u00ba 1", "Step 1 of 4" or "1\ub2e8\uacc4". */
+const ONLY_COUNTS = /^(?:(?:\p{L}+\.?\s*)?(?:(?:n[o.]*|nr\.?|numero|number|#)\s*)?\d+(?:\s*(?:\/|of|von|de|di|sur)\s*\d+)?|\d+\p{L}+)$/iu;
+
+/** Put the heading of a step before its text, unless the text has one or it only counts. */
 function withStepName(name: string | undefined, text: string): string {
-  const words = textWords(name ?? '').join(' ');
-  if (!name || /^(?:(?:\p{L}+ )?\d+)?$/u.test(words) || textWords(text).join(' ').includes(words)) return text;
+  if (!name) return text;
+  const words = textWords(name);
+  const counts = ONLY_COUNTS.test(name.normalize('NFKD').replace(/\p{M}+/gu, '').replace(/[\s.:)]+$/, ''));
+  if (words.length === 0 || counts || textWords(text).join(' ').includes(words.join(' '))) return text;
+  // The same heading in slightly other words: "Cook Bacon" and "Cook the Bacon: In a pot...".
+  const ownHeading = textWords(/^\S+(?: \S+){0,5}?:(?= )/.exec(text)?.[0] ?? '');
+  if (ownHeading.some((word) => word.length > 3 && words.includes(word))) return text;
   return /[.:!?]$/.test(name) ? `${name} ${text}` : `${name}: ${text}`;
 }
 

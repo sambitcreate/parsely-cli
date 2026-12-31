@@ -855,3 +855,17 @@ test('extractRecipeFromHtml reads tags, ratings on any scale, and notes, and lea
   assert.deepEqual(recipeFrom({ keywords: ['One pot, easy', ''], recipeCuisine: 'Thai &amp; Lao' })?.tags, ['One pot, easy', 'Thai & Lao']);
   assert.equal(recipeFrom({ recipeNotes: 'Notes:\nServe warm.' })?.notes, 'Serve warm.');
 });
+
+test('a step name that only counts is left out in every language, and a second heading too', () => {
+  const step = (name: string, text = 'Mix it.') => recipeFrom({ recipeInstructions: [{ '@type': 'HowToStep', name, text }] })?.recipeInstructions?.[0];
+  for (const name of [
+    'Step 1', '\u00c9tape 1', 'E\u0301tape 2 :', 'B\u01b0\u1edbc 1', '\u0392\u03ae\u03bc\u03b1 1', 'Paso n.\u00ba 1', 'Paso n\u00famero 1', '\u624b\u98061', '1\ub2e8\uacc4',
+    'Step1', 'Step 1 of 4', 'Schritt 1/4', 'Step #3', '2.', '3',
+  ]) assert.equal(step(name), 'Mix it.', name);
+  for (const name of ['Day 1 dough', 'Cool 10 minutes', '\u00c9tuver']) assert.equal(step(name), `${name}: Mix it.`);
+
+  assert.equal(step('Cook Bacon', 'Cook the Bacon: In a large pot, fry it.'), 'Cook the Bacon: In a large pot, fry it.');
+  assert.equal(step('Add broth and bake', 'Bake: Add 4 cups.'), 'Bake: Add 4 cups.');
+  assert.equal(step('Make the dough', 'Combine the following: flour, salt.'), 'Make the dough: Combine the following: flour, salt.');
+  assert.equal(step('Saut\u00e9 onions', 'Saute onions for a minute.'), 'Saute onions for a minute.');
+});
