@@ -29,8 +29,9 @@ export const COMMANDS: Record<string, CommandHelp> = {
   read: {
     usage: ['parsely <link|file|->'],
     about: `Reads a recipe from a web page, a file or stdin ("-"). Signed in, it also saves it to
-your cookbook; saving the same link again updates the same recipe. This computer reads
-the page first. If that gives no complete recipe and you are signed in, Parsely reads it.
+your cookbook. Each save counts toward your limit on reading, and saving a link again
+normally updates the same recipe. This computer reads the page first. If that gives no
+complete recipe and you are signed in, Parsely reads it.
 Files can be text, Markdown, HTML, JSON, PDF and images (.jpg .png .webp .heic).
 In a terminal this opens the app, unless you use an option that prints or saves.`,
     options: [
