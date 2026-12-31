@@ -57,11 +57,17 @@ const plain: Partial<Record<Role, string>> = {
   action: 'green', accent: 'green', logo: 'green', add: 'yellow', onAdd: 'yellow', heart: 'red', error: 'red',
 };
 
-/** How much color the terminal can show. `plain` paints no backgrounds. */
-export type ColorDepth = 'fade' | 'flat' | 'plain';
+/** How much color the terminal can show. `plain` paints no backgrounds, and `none` only has bold and reverse video. */
+export type ColorDepth = 'fade' | 'flat' | 'plain' | 'none';
 
-export function getColorDepth(level: number = chalk.level): ColorDepth {
+export function getColorDepth(level: number = chalk.level, env: NodeJS.ProcessEnv = process.env): ColorDepth {
+  if (env['NO_COLOR']) return 'none';
   return level >= 3 ? 'fade' : level === 2 ? 'flat' : 'plain';
+}
+
+/** False when the terminal cannot even show reverse video. */
+export function hasTextStyles(): boolean {
+  return chalk.level > 0;
 }
 
 function mix(from: string, to: string, amount: number): string {
@@ -101,6 +107,7 @@ export function toAnsi256(color: string): number {
 
 /** The color of `role` on the row that is `position` (0 to 1) of the way down the screen. */
 export function resolveColor(role: Role, position: number, mode: ThemeMode, depth: ColorDepth): string | undefined {
+  if (depth === 'none') return undefined;
   if (depth === 'plain') return plain[role];
   const { fixed, fade, flat } = palettes[mode];
   if (role === 'canvas' || role === 'panel' || role === 'field') {

@@ -76,6 +76,10 @@ export function shouldUseSynchronizedOutput(env: EnvMap = process.env): boolean 
 }
 
 export function shouldUseDisplayPalette(env: EnvMap = process.env): boolean {
+  if (env['NO_COLOR']) {
+    return false;
+  }
+
   if (env['PARSELY_DISPLAY_PALETTE'] === '0') {
     return false;
   }
@@ -144,6 +148,32 @@ export function createSynchronizedWriteProxy<T extends NodeJS.WriteStream>(stdou
 
         return originalWrite(wrappedChunk, callback);
       };
+    },
+  });
+}
+
+// An escape sequence, a control key, or text. Line breaks and tabs stay in the text, because it may be pasted.
+const KEYS = /\u001B{1,2}(?:\[\[?[\d;]*[A-Za-z~^$]|O[A-Za-z])|[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]|[^\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]+/g;
+
+function splitKeys(chunk: string): string[] {
+  // Alt sends Escape in front of the letter.
+  return /^\u001B[^\u001B]$/.test(chunk) ? [chunk] : chunk.match(KEYS) ?? [];
+}
+
+/** Ink takes everything that arrives together for one key. A mouse wheel or a held key sends several at once. */
+export function createKeyReader<T extends NodeJS.ReadStream>(stdin: T): T {
+  const waiting: string[] = [];
+
+  return new Proxy(stdin, {
+    get(target, prop) {
+      if (prop === 'read') {
+        return () => {
+          if (waiting.length === 0) waiting.push(...splitKeys(String(target.read() ?? '')));
+          return waiting.shift() ?? null;
+        };
+      }
+      const value = Reflect.get(target, prop, target);
+      return typeof value === 'function' ? value.bind(target) : value;
     },
   });
 }

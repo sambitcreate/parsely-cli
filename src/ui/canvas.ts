@@ -101,11 +101,11 @@ export class Canvas {
       const color = resolveColor(role, position, mode, depth);
       return color && depth === 'flat' ? `ansi256(${toAnsi256(color)})` : color;
     };
+    const plain = depth === 'plain' || depth === 'none';
     return this.rows.map((row, y) => {
       const position = this.height > 1 ? y / (this.height - 1) : 0;
       const runs: Run[] = [];
       for (const { char, fg, bg, bold } of row) {
-        const plain = depth === 'plain';
         // Without backgrounds, a box has no edges to draw.
         const text = plain && isSurface(fg) ? ' ' : char;
         const inverse = plain && (bg === 'action' || bg === 'add');

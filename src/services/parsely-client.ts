@@ -156,6 +156,8 @@ export interface CloudParseResult {
 }
 
 interface ParseOptions {
+  /** What to say about an error that Parsely does not explain. */
+  failure?: string;
   save?: boolean;
   folderId?: string;
   signal?: AbortSignal;
@@ -680,7 +682,7 @@ export class ParselyClient {
       returnData: true,
       autoSave: Boolean(options.save),
       ...(options.folderId ? { folderId: options.folderId } : {}),
-    }, options, 'Parsely cloud parse failed', 'This Parsely server cannot read recipe links. Check the API URL.');
+    }, options, options.failure ?? 'Parsely cloud parse failed', 'This Parsely server cannot read recipe links. Check the API URL.');
 
     return {
       recipe: extractRecipePayload(body.recipe as Json, url),
@@ -701,7 +703,7 @@ export class ParselyClient {
       ...(payload.filename ? { filename: payload.filename } : {}),
       save: Boolean(options.save),
       ...(options.folderId ? { folderId: options.folderId } : {}),
-    }, options, 'Parsely could not read this input', 'This Parsely server cannot read files or pasted text yet.');
+    }, options, options.failure ?? 'Parsely could not read this input', 'This Parsely server cannot read files or pasted text yet.');
 
     return {
       recipe: body.recipe as unknown as EphemeralRecipePayload,
