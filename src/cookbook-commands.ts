@@ -6,6 +6,7 @@ import { z } from 'zod';
 import type {
   CookbookFolderSummary, CookbookRecipeDetail, EditRecipeInput, ParselyClient,
 } from './services/parsely-client.js';
+import { plain } from './services/recipe-format.js';
 import { cookbookRecipeJson, type RecipeJson } from './services/recipe-json.js';
 import { RECIPE_FIELD_FLAGS, type CookbookCommand } from './utils/cli-args.js';
 import { CliError, EXIT_CODES } from './utils/errors.js';
@@ -314,7 +315,7 @@ export async function runCookbookCommand(
       const folders = await client.listAllFolders();
       print(
         { folders: folders.map(folderJson) },
-        folders.map((folder) => `- **${folder.name.replace(/\s+/g, ' ')}** — \`${folder.folderId}\``).join('\n')
+        folders.map((folder) => `- **${plain(folder.name.replace(/\s+/g, ' '))}** — \`${folder.folderId}\``).join('\n')
           || 'No folders found.',
       );
       return;

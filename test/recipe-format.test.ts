@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   exportRecipeMarkdown,
+  formatRecipeListMarkdown,
   formatRecipeMarkdown,
   fromEphemeralRecipe,
   fromMcpRecipeDetail,
@@ -193,8 +194,11 @@ test('text from a page cannot become HTML, a link or an image in Markdown', () =
     nutrition: { calories: '<u>9' },
     source: 'browser',
   });
+  const list = formatRecipeListMarkdown([{
+    recipeId: 'rec_1', title: '![x](https://track.example/p.png) <img src=x>', isFavorite: true, isPinned: false,
+  }] as CookbookRecipeSummary[]);
   // A backslash before each of these makes a Markdown reader show it as it is.
-  const live = markdown.replace(/\\./g, '');
+  const live = (markdown + list).replace(/\\./g, '');
   assert.doesNotMatch(live, /<[a-z/!]/i);
   assert.doesNotMatch(live, /\[[^\]]*\][(\[:]/);
   assert.match(markdown, /- \[ \] 1 cup sugar \[optional\]\n/);

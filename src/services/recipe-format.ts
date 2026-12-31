@@ -143,7 +143,7 @@ export function recipeVideoUrl(recipe: Recipe): string | undefined {
 }
 
 /** Text from a page, with a backslash before what would start HTML, a link or an image. */
-function plain(text: string): string {
+export function plain(text: string): string {
   const hasLink = /\][(\[:]/.test(text);
   return text.replace(/(\\*)(<(?=[a-z/!?])|\[)/gi, (match: string, slashes: string, start: string) => (
     // A backslash that is already there would undo the new one.
@@ -234,7 +234,7 @@ export function formatRecipeListMarkdown(recipes: CookbookRecipeSummary[]): stri
     const time = recipe.totalTimeMinutes ? ` (${formatMinutes(recipe.totalTimeMinutes)})` : '';
     const flags = [recipe.isPinned ? 'pinned' : '', recipe.isFavorite ? 'favorite' : ''].filter(Boolean);
     const suffix = flags.length > 0 ? ` [${flags.join(', ')}]` : '';
-    return `- **${recipe.title.replace(/\s+/g, ' ')}**${time}${suffix} — \`${recipe.recipeId}\``;
+    return `- **${plain(recipe.title.replace(/\s+/g, ' '))}**${time}${suffix} — \`${recipe.recipeId}\``;
   }).join('\n')}\n`;
 }
 
