@@ -195,7 +195,7 @@ test('c copies and e exports, and both say so without hiding whether the recipe 
 });
 
 test('a file that Parsely reads but declines to save shows its reason', async (t) => {
-  const { server, dir, press, see } = await startApp(t, {
+  const { server, dir, press, see, screen } = await startApp(t, {
     parse: (_url, { save }) => [200, {
       success: true, saved: false, ...(save ? { warning: 'Your cookbook is full.' } : {}),
       recipe: { id: 'file-1', title: 'Roast chicken', ingredients: [{ text: '1 whole chicken' }], instructions: [{ text: 'Roast.' }] },
@@ -206,8 +206,18 @@ test('a file that Parsely reads but declines to save shows its reason', async (t
   await see(/Miso salmon/);
   await press(file, ENTER);
   await see(/Not saved[^]*1 whole chicken[^]*Not saved\. Your cookbook is full\. Press s to try again/);
+  assert.doesNotMatch(screen(), /Not saved\. Not saved/);
   await press('s');
   await pause(100);
   await see(/Your cookbook is full\./);
   assert.equal(server.parses.length, 2);
+});
+
+test('a recipe that nobody could read in full gives the reason once', async (t) => {
+  const { see, screen } = await startApp(t, {
+    parse: () => [503, { error: 'Parsely is down.' }],
+    props: { initialUrl: LINK, scrapeLocalUrl: reads({ ...soup, recipeInstructions: [] }) },
+  });
+  await see(/1 leek[^]*Not saved\. The recipe has no steps\.[^]*Press s to try\s+again\./);
+  assert.doesNotMatch(screen(), /Not saved\. Not saved/);
 });

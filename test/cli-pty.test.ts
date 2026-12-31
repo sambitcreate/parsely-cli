@@ -86,7 +86,7 @@ test('the UI does not open on a terminal without a keyboard', { skip, timeout: 2
 });
 
 /** The app with a recipe on screen, while the server takes its time to save it. */
-async function startSaving(t: TestContext, answer?: [status: number, body: object]) {
+async function openSoup(t: TestContext, answer?: [status: number, body: object], option = '') {
   const save = later();
   const server = await startFakeMcpServer({ apiKey: API_KEY, parse: async () => { await save.promise; return answer; } });
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'parsely-quit-'));
@@ -99,9 +99,14 @@ async function startSaving(t: TestContext, answer?: [status: number, body: objec
   fs.writeFileSync(file, `<script type="application/ld+json">${JSON.stringify({
     '@type': 'Recipe', name: 'Leek soup', recipeIngredient: ['1 leek'], recipeInstructions: ['Simmer.'],
   })}</script>`);
-  const cli = startInTerminal(t, `"${file}"`, { PARSELY_API_URL: server.baseUrl, PARSELY_API_KEY: API_KEY });
-  await cli.see('Saving to your');
+  const cli = startInTerminal(t, `"${file}" ${option}`, { PARSELY_API_URL: server.baseUrl, PARSELY_API_KEY: API_KEY });
   return { cli, server, finish: () => save.resolve(), afterwards: () => cli.output().split(EXIT_ALT_SCREEN)[1] ?? '' };
+}
+
+async function startSaving(...args: Parameters<typeof openSoup>) {
+  const app = await openSoup(...args);
+  await app.cli.see('Saving to your');
+  return app;
 }
 
 test('quitting during a save waits for it and says how it ended', { skip, timeout: 20_000 }, async (t) => {
@@ -130,4 +135,14 @@ test('a second Ctrl+C does not wait for the save', { skip, timeout: 20_000 }, as
   cli.press('\u0003');
   assert.equal(await cli.exitCode, 130);
   assert.doesNotMatch(afterwards(), /saved/);
+});
+
+test('--no-save opens the app, which then does not save by itself', { skip, timeout: 20_000 }, async (t) => {
+  const { cli, server } = await openSoup(t, undefined, '--no-save');
+  await cli.see('Not saved');
+  await delay(500);
+  cli.press('q');
+  assert.equal(await cli.exitCode, 0);
+  assert.equal(server.parses.length, 0);
+  assert.doesNotMatch(cli.output(), /Saving to your|Finishing the save/);
 });

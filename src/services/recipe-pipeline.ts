@@ -45,7 +45,7 @@ export interface ParsePipelineResult {
   folderId?: string | null;
   isPrivate: boolean;
   warning?: string;
-  /** Why it was not saved, when Parsely or the connection gave an error. */
+  /** Why it was not saved although it should have been. The warning says the same in words. */
   saveError?: unknown;
 }
 
@@ -118,8 +118,12 @@ function isOnlyAboutSaving(error: unknown): boolean {
 }
 
 /** Without an error, Parsely only leaves a recipe unsaved when too many were saved. */
+function leftUnsaved({ warning = NOT_SAVED }: CloudParseResult): ParselyApiError {
+  return new ParselyApiError(warning, 429, 'rate_limited');
+}
+
 function requireSaved(result: CloudParseResult): CloudParseResult {
-  if (!result.saved) throw new ParselyApiError(result.warning ?? NOT_SAVED, 429, 'rate_limited');
+  if (!result.saved) throw leftUnsaved(result);
   return result;
 }
 
@@ -130,7 +134,9 @@ async function readByParsely(
 ): Promise<ServerReading> {
   try {
     const result = await read(save !== false);
-    return save === 'auto' && !result.saved ? { ...result, warning: notSavedWarning(new Error(result.warning)) } : result;
+    if (save !== 'auto' || result.saved) return result;
+    const saveError = leftUnsaved(result);
+    return { ...result, warning: notSavedWarning(saveError), saveError };
   } catch (error) {
     if (save !== 'auto' || !isOnlyAboutSaving(error)) throw error;
     return { ...await read(false), warning: notSavedWarning(error), saveError: error };
@@ -194,11 +200,15 @@ export async function resolveAndParseRecipe(
   const onWait = (seconds: number) => {
     onStatus?.(`Parsely is busy. Trying again in ${inWords(seconds)}…`);
   };
-  /** For a recipe that is not complete enough to save. */
-  const incomplete = (reason: string) => (save ? `Not saved. ${reason}` : reason);
   const readHere = (localRecipe: Recipe, note: string | undefined): ParsePipelineResult => ({
     recipe: localRecipe, classified, saved: false, isPrivate: Boolean(payload), warning: note, saveError,
   });
+  /** For a recipe that is not complete enough to save. */
+  const readPartly = (localRecipe: Recipe, reason: string): ParsePipelineResult => {
+    if (!save) return readHere(localRecipe, reason);
+    saveError = new Error(reason);
+    return readHere(localRecipe, notSavedWarning(saveError));
+  };
   const fromParsely = (result: ServerReading): ParsePipelineResult => ({
     recipe: fromEphemeralRecipe(result.recipe, result),
     classified,
@@ -224,7 +234,7 @@ export async function resolveAndParseRecipe(
   }
 
   if (!client) {
-    if (recipe) return readHere(recipe, incomplete(`${problem} ${SIGN_IN_ADVICE}`));
+    if (recipe) return readPartly(recipe, `${problem} ${SIGN_IN_ADVICE}`);
     if (reading.error) {
       const { message, reason, chromeMissing } = reading.error;
       throw new ReadingError(
@@ -236,7 +246,7 @@ export async function resolveAndParseRecipe(
 
   if (problem && payload && Buffer.byteLength(payload.content) > MAX_LOCAL_TEXT_BYTES) {
     const tooLarge = `This file has no complete recipe data, and Parsely cannot read files over ${MAX_LOCAL_TEXT_BYTES / 1024} KB.`;
-    if (recipe && save !== true) return readHere(recipe, incomplete(tooLarge));
+    if (recipe && save !== true) return readPartly(recipe, tooLarge);
     throw new Error(tooLarge);
   }
 
@@ -250,7 +260,7 @@ export async function resolveAndParseRecipe(
   } catch (error) {
     if (signal?.aborted || !(error instanceof ParselyApiError) || isOnlyAboutSaving(error)) throw error;
     if (recipe && save !== true && exitCodeForError(error) === EXIT_CODES.temporary) {
-      return readHere(recipe, incomplete(`${problem} Parsely could not read the rest: ${error.message}`));
+      return readPartly(recipe, `${problem} Parsely could not read the rest: ${error.message}`);
     }
     throw combineErrors(reading, error);
   }

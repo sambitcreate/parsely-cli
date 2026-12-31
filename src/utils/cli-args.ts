@@ -359,6 +359,6 @@ export function shouldBypassInteractiveTui(
     || command.json
     || command.markdown
     || Boolean(command.output)
-    || (command.kind === 'parse' && (command.save !== 'auto' || command.input === '-'))
+    || (command.kind === 'parse' && (command.save === true || command.input === '-'))
   );
 }

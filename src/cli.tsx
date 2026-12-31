@@ -31,7 +31,7 @@ async function main() {
 
   if (command.kind === 'parse' && !printsOnly) {
     const { runCli } = await import('./cli-runtime.js');
-    await runCli(command.input, { apiUrl: command.apiUrl });
+    await runCli(command.input, { apiUrl: command.apiUrl, save: command.save });
     return;
   }
 

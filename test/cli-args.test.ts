@@ -66,12 +66,13 @@ test('parseCliArgs parses multimodal parse flags and stdin marker', () => {
 });
 
 test('shouldBypassInteractiveTui bypasses TUI for non-interactive flags and piped streams', () => {
-  for (const args of [['recipe.md', '--no-save'], ['recipe.md', '--folder', 'Dinner'], ['recipe.md', '-o', '-']]) {
+  for (const args of [['recipe.md', '--folder', 'Dinner'], ['recipe.md', '-o', '-']]) {
     assert.equal(shouldBypassInteractiveTui(parseCliArgs(args), { stdoutIsTTY: true, stdinIsTTY: true }), true);
   }
 
   const interactiveParse = parseCliArgs(['https://example.com/recipe']);
   assert.equal(shouldBypassInteractiveTui(interactiveParse, { stdoutIsTTY: true, stdinIsTTY: true }), false);
+  assert.equal(shouldBypassInteractiveTui(parseCliArgs(['recipe.md', '--no-save']), { stdoutIsTTY: true, stdinIsTTY: true }), false);
   assert.equal(shouldBypassInteractiveTui(interactiveParse, { stdoutIsTTY: false, stdinIsTTY: true }), true);
 
   const jsonParse = parseCliArgs(['https://example.com/recipe', '--json']);

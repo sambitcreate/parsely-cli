@@ -355,8 +355,8 @@ export function App({
       let notice: RecipeNotice | undefined;
       if (warning?.endsWith(SIGN_IN_ADVICE)) {
         notice = { tone: 'info', message: warning.replace(SIGN_IN_ADVICE, 'Press s to sign in, and Parsely can read more pages.') };
-      } else if (warning && saveIt && !saved) {
-        notice = unsavedNotice(saveError ?? new Error(warning));
+      } else if (saveError) {
+        notice = unsavedNotice(saveError);
       } else if (warning) {
         notice = { tone: 'info', message: warning };
       }
