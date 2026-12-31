@@ -298,6 +298,8 @@ export async function readLocalInputPayload(
     throw new Error(`File "${classified.filename}" exceeds the ${limit.label} limit.`);
   }
 
+  if (stats.size === 0) throw new Error(`File "${classified.filename}" is empty.`);
+
   const raw = readFileSync(classified.path);
   return {
     kind: classified.kind,

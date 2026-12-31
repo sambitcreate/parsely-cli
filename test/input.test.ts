@@ -95,7 +95,7 @@ test('classifyRecipeInput and readLocalInputPayload handle stdin, markdown, and 
   }
 });
 
-test('input rejects API keys, GIFs, and binary data on stdin', async () => {
+test('input rejects API keys, GIFs, empty files, and binary data on stdin', async () => {
   const dir = createTempDir();
   try {
     const key = `parsely_mcp_v1_${'a'.repeat(16)}_${'b'.repeat(43)}`;
@@ -103,6 +103,11 @@ test('input rejects API keys, GIFs, and binary data on stdin', async () => {
       () => classifyRecipeInput(key),
       (error: unknown) => error instanceof Error && !error.message.includes(key),
     );
+    const empty = path.join(dir, 'empty.txt');
+    fs.writeFileSync(empty, '');
+    const emptyInput = classifyRecipeInput(empty);
+    assert.equal(emptyInput.type, 'file');
+    await assert.rejects(readLocalInputPayload(emptyInput), /"empty\.txt" is empty/);
     const gif = path.join(dir, 'dish.gif');
     fs.writeFileSync(gif, 'GIF89a');
     assert.throws(() => classifyRecipeInput(gif), /Unsupported file extension/);
