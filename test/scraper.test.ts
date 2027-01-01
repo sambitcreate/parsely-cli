@@ -1,40 +1,28 @@
-import test, { type TestContext } from 'node:test';
+import test from 'node:test';
 import assert from 'node:assert/strict';
 import dns from 'node:dns/promises';
-import http from 'node:http';
+import type http from 'node:http';
 import https from 'node:https';
-import net from 'node:net';
 import { EventEmitter } from 'node:events';
-import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
-import OpenAI from 'openai';
-import puppeteer from 'puppeteer-core';
-import {
-  buildBrowserArgs,
-  OPENAI_BASE_URL,
-  containsBrowserChallenge,
-  createOpenAIClient,
-  describeOpenAIError,
-  extractRecipeFromHtml,
-  findChrome,
-  findRecipeJson,
-  isBrowserSandboxError,
-  normalizeAiRecipe,
-  parseAiRecipeResponse,
-  scrapeRecipe,
-  tidyRecipeText,
-} from '../src/services/scraper.js';
-import { loadConfig } from '../src/utils/helpers.js';
+import { containsBrowserChallenge, extractRecipeFromHtml, tidyRecipeText } from '../src/services/page-recipe.js';
+import { buildBrowserArgs, findChrome, isBrowserSandboxError, scrapeRecipe } from '../src/services/scraper.js';
 import {
   safePublicFetch,
   safePublicFetchWithRedirects,
   UnsafeRedirectError,
 } from '../src/utils/ssrf.js';
 
-test('findRecipeJson returns a direct Recipe object', () => {
-  const recipe = findRecipeJson([
+/** The recipe on a page with these blocks of recipe data. */
+const recipeInBlocks = (blocks: string[]) => extractRecipeFromHtml(
+  blocks.map((block) => `<script type="application/ld+json">${block}</script>`).join(''),
+);
+
+test('extractRecipeFromHtml returns a direct Recipe object', () => {
+  const recipe = recipeInBlocks([
     JSON.stringify({
       '@context': 'https://schema.org',
       '@type': 'Recipe',
@@ -45,8 +33,8 @@ test('findRecipeJson returns a direct Recipe object', () => {
   assert.equal(recipe?.name, 'Simple Soup');
 });
 
-test('findRecipeJson finds a Recipe inside @graph', () => {
-  const recipe = findRecipeJson([
+test('extractRecipeFromHtml finds a Recipe inside @graph', () => {
+  const recipe = recipeInBlocks([
     JSON.stringify({
       '@context': 'https://schema.org',
       '@graph': [
@@ -59,8 +47,8 @@ test('findRecipeJson finds a Recipe inside @graph', () => {
   assert.equal(recipe?.name, 'Graph Pasta');
 });
 
-test('findRecipeJson ignores invalid JSON blocks', () => {
-  const recipe = findRecipeJson([
+test('extractRecipeFromHtml ignores invalid JSON blocks', () => {
+  const recipe = recipeInBlocks([
     '{"@type":"Recipe",',
     JSON.stringify({ '@type': 'Recipe', name: 'Valid Recipe' }),
   ]);
@@ -68,8 +56,8 @@ test('findRecipeJson ignores invalid JSON blocks', () => {
   assert.equal(recipe?.name, 'Valid Recipe');
 });
 
-test('findRecipeJson skips non-object JSON-LD nodes', () => {
-  const recipe = findRecipeJson([
+test('extractRecipeFromHtml skips non-object JSON-LD nodes', () => {
+  const recipe = recipeInBlocks([
     'null',
     JSON.stringify(['breadcrumb', null, { '@type': 'Recipe', name: 'Object Recipe' }]),
   ]);
@@ -77,8 +65,8 @@ test('findRecipeJson skips non-object JSON-LD nodes', () => {
   assert.equal(recipe?.name, 'Object Recipe');
 });
 
-test('findRecipeJson recognizes schema.org URL recipe types', () => {
-  const recipe = findRecipeJson([
+test('extractRecipeFromHtml recognizes schema.org URL recipe types', () => {
+  const recipe = recipeInBlocks([
     JSON.stringify({
       '@context': 'https://schema.org',
       '@type': ['https://schema.org/Recipe', 'CreativeWork'],
@@ -89,8 +77,8 @@ test('findRecipeJson recognizes schema.org URL recipe types', () => {
   assert.equal(recipe?.name, 'Schema URL Soup');
 });
 
-test('findRecipeJson tolerates non-object JSON-LD and nested recipe nodes', () => {
-  const recipe = findRecipeJson([
+test('extractRecipeFromHtml tolerates non-object JSON-LD and nested recipe nodes', () => {
+  const recipe = recipeInBlocks([
     JSON.stringify('not schema'),
     JSON.stringify({
       '@context': 'https://schema.org',
@@ -104,7 +92,7 @@ test('findRecipeJson tolerates non-object JSON-LD and nested recipe nodes', () =
   assert.equal(recipe?.name, 'Nested Noodles');
 });
 
-test('findRecipeJson picks a complete recipe, and the first of several', () => {
+test('extractRecipeFromHtml picks a complete recipe, and the first of several', () => {
   const teaser = { '@type': 'Recipe', name: 'Teaser', url: 'https://example.com/pie', image: 'https://example.com/pie.jpg' };
   const listOnly = { '@type': 'Recipe', name: 'List only', recipeIngredient: ['a', 'b', 'c', 'd', 'e'] };
   const full = {
@@ -114,12 +102,12 @@ test('findRecipeJson picks a complete recipe, and the first of several', () => {
     recipeInstructions: [{ '@type': 'HowToSection', itemListElement: [{ text: 'Chop.' }, { text: 'Fry.' }] }],
   };
   const short = { ...full, recipeInstructions: 'Chop and fry.' };
-  const pick = (...blocks: object[]) => findRecipeJson(blocks.map((block) => JSON.stringify(block)));
+  const pick = (...blocks: object[]) => recipeInBlocks(blocks.map((block) => JSON.stringify(block)));
 
   assert.equal(pick({ '@graph': [teaser, listOnly, full] })?.name, 'Full');
   assert.equal(pick(full, { ...full, name: 'Same size' })?.name, 'Full');
   assert.equal(pick(short, { ...full, name: 'Longer' })?.name, 'Full');
-  assert.deepEqual(pick(short, full), full);
+  assert.deepEqual(pick(short, full)?.recipeInstructions, ['Chop.', 'Fry.']);
   assert.equal(pick(teaser, { ...teaser, name: 'Other teaser' })?.name, 'Teaser');
 });
 
@@ -150,13 +138,13 @@ test('extractRecipeFromHtml picks the recipe named in the page titles over longe
   assert.equal(pick(title, block(main.name, 0), related)?.name, 'Egg and Bacon Naan Pizzas');
 });
 
-test('findRecipeJson stays fast with many recipe blocks', () => {
+test('extractRecipeFromHtml stays fast with many recipe blocks', () => {
   const recipes = [
     { '@type': 'Recipe', name: 'Soup', recipeIngredient: Array.from({ length: 20_000 }, () => 'salt'), recipeInstructions: 'Cook.' },
     ...Array.from({ length: 20_000 }, () => ({ '@type': 'Recipe' })),
   ];
   const started = performance.now();
-  assert.equal(findRecipeJson([JSON.stringify(recipes)])?.name, 'Soup');
+  assert.equal(recipeInBlocks([JSON.stringify(recipes)])?.name, 'Soup');
   assert.ok(performance.now() - started < 3_000);
 });
 
@@ -278,7 +266,7 @@ test('extractRecipeFromHtml normalizes encoded schema text', () => {
   assert.deepEqual(recipe?.recipeIngredient, ['1 & 1/2 avocados', '2 tbsp lime juice']);
   assert.deepEqual(recipe?.recipeInstructions, [
     "Don't overmix the guacamole.",
-    { itemListElement: [{ text: 'Fold in cilantro.' }] },
+    'Fold in cilantro.',
   ]);
 });
 
@@ -392,60 +380,6 @@ test('extractRecipeFromHtml returns null when no recipe schema exists', () => {
   assert.equal(extractRecipeFromHtml('<html><body><h1>Hello</h1></body></html>'), null);
 });
 
-test('normalizeAiRecipe keeps only supported recipe fields', () => {
-  const recipe = normalizeAiRecipe({
-    name: ' Weeknight Curry ',
-    prepTime: 'PT15M',
-    recipeIngredient: [' 1 onion ', '<b>2 tbsp oil</b>'],
-    recipeInstructions: {
-      itemListElement: [
-        { text: ' Saute the onion. ' },
-        { text: '<em>Add</em> the spices.' },
-      ],
-    },
-    source: 'browser',
-    arbitrary: 'ignored',
-  });
-
-  assert.deepEqual(recipe, {
-    name: 'Weeknight Curry',
-    description: undefined,
-    prepTime: 15,
-    cookTime: 0,
-    totalTime: 15,
-    servings: 0,
-    recipeIngredient: ['1 onion', '2 tbsp oil'],
-    recipeInstructions: [{ itemListElement: [{ text: 'Saute the onion.' }, { text: 'Add the spices.' }] }],
-    nutrition: null,
-    source: 'ai',
-  });
-});
-
-test('normalizeAiRecipe handles human-readable times and numeric nutrition', () => {
-  const recipe = normalizeAiRecipe({
-    name: 'Snack Plate',
-    prepTime: '1 hour 15 minutes',
-    cookTime: '90 seconds',
-    nutrition: {
-      calories: 250,
-      proteinContent: { value: 12 },
-    },
-  });
-
-  assert.equal(recipe.prepTime, 75);
-  assert.equal(recipe.cookTime, 2);
-  assert.equal(recipe.totalTime, 77);
-  assert.deepEqual(recipe.nutrition, {
-    calories: '250',
-    fatContent: null,
-    proteinContent: '12',
-    carbohydrateContent: null,
-    fiberContent: null,
-    sugarContent: null,
-    sodiumContent: null,
-  });
-});
-
 /** The markup WP Recipe Maker puts around an ingredient. */
 const wprmGroup = (name: string, ...items: string[]) => `
   <div class="wprm-recipe-ingredient-group">
@@ -545,11 +479,109 @@ test('only a HowToSection makes a step section', () => {
   const recipe = extractRecipeFromHtml(`<script type="application/ld+json">${script}</script>`);
 
   assert.deepEqual(recipe?.recipeInstructions, [
-    { section: 'Dough', itemListElement: [{ text: 'Mix.' }, { text: 'Rest.' }] },
-    { text: 'Bake for an hour.' },
-    { itemListElement: [{ text: 'Slice.' }] },
+    { section: 'Dough', text: 'Mix it: Mix.' },
+    { section: 'Dough', text: 'Rest.' },
+    'Bake it: Bake for an hour.',
+    'Serve it: Slice.',
   ]);
-  assert.deepEqual(recipe?.instructionSections, ['Dough']);
+});
+
+const recipeFrom = (fields: object) => extractRecipeFromHtml(
+  `<script type="application/ld+json">${JSON.stringify({ '@type': 'Recipe', name: 'Pie', ...fields })}</script>`,
+);
+
+test('steps are found however deep the page nests them', () => {
+  const stepsOf = (recipeInstructions: unknown) => recipeFrom({ recipeInstructions })?.recipeInstructions;
+
+  assert.deepEqual(stepsOf([{
+    '@type': 'HowToSection',
+    name: 'Batter',
+    itemListElement: [
+      { '@type': 'HowToStep', itemListElement: [{ '@type': 'HowToDirection', text: 'Mix flour.' }, { '@type': 'HowToTip', text: 'Sift it.' }] },
+      { '@type': 'HowToStep', text: 'Bake.' },
+    ],
+  }]), [
+    { section: 'Batter', text: 'Mix flour.' },
+    { section: 'Batter', text: 'Sift it.' },
+    { section: 'Batter', text: 'Bake.' },
+  ]);
+  assert.deepEqual(stepsOf([{ '@type': 'HowToStep', name: 'Boil water.' }]), ['Boil water.']);
+  assert.deepEqual(stepsOf({
+    '@type': 'ItemList',
+    itemListElement: [{ '@type': 'ListItem', position: 1, item: { '@type': 'HowToStep', text: 'Chop.' } }],
+  }), ['Chop.']);
+  assert.deepEqual(stepsOf([[{ '@type': 'HowToStep', text: 'Chop.' }], ['Fry.']]), ['Chop.', 'Fry.']);
+
+  const nested = `${'['.repeat(5_000)}"Mix."${']'.repeat(5_000)}`;
+  const html = `<script type="application/ld+json">{"@type":"Recipe","name":"Pie","recipeInstructions":${nested}}</script>`;
+  assert.equal(extractRecipeFromHtml(html)?.name, 'Pie');
+});
+
+test('a step keeps its heading unless the text already says it', () => {
+  const step = (name: string, text: string) => (
+    recipeFrom({ recipeInstructions: [{ '@type': 'HowToStep', name, text }] })?.recipeInstructions
+  );
+
+  assert.deepEqual(step('Serve immediately:', 'If making ahead, cover it.'), ['Serve immediately: If making ahead, cover it.']);
+  assert.deepEqual(step('Step 2', 'Mix.'), ['Mix.']);
+  assert.deepEqual(step('Heat the oven to 350 and lin', 'Heat the oven to 350, and line a pan.'), ['Heat the oven to 350, and line a pan.']);
+  assert.deepEqual(step('Rest the dough.', 'Rest the dough'), ['Rest the dough']);
+});
+
+test('one block of text becomes one row per line or paragraph', () => {
+  const stepsOf = (recipeInstructions: unknown) => recipeFrom({ recipeInstructions })?.recipeInstructions;
+  const four = ['Mix flour.', 'Add water.', 'Bake.', 'Cool.'];
+
+  assert.deepEqual(stepsOf('<p>Mix flour.</p><p>Add water.</p><ol><li>Bake.</li><li>Cool.</li></ol>'), four);
+  assert.deepEqual(stepsOf('Mix flour.<br>Add water.<br/>Bake.<BR />Cool.'), four);
+  assert.deepEqual(stepsOf(['Mix flour.\nAdd water.\r\n\r\nBake.\nCool.']), four);
+  assert.deepEqual(stepsOf('1. Mix flour.\n2) Add water.\n3. Bake.\n4. Cool.'), four);
+  // HTML source is often wrapped in the middle of a sentence.
+  assert.deepEqual(stepsOf('<p>Mix\nflour.</p>\n<p>Add water.</p>'), ['Mix flour.', 'Add water.']);
+  assert.deepEqual(stepsOf('1) Mix and bake.'), ['1) Mix and bake.']);
+
+  assert.deepEqual(recipeFrom({ recipeIngredient: '2 eggs\n1 cup flour' })?.recipeIngredient, ['2 eggs', '1 cup flour']);
+  assert.equal(recipeFrom({ description: '<p>First.</p><p>Second.</p>' })?.description, 'First. Second.');
+});
+
+test('times are read in every form a duration can take', () => {
+  for (const [totalTime, minutes] of [
+    ['P0Y0M0DT0H35M0.000S', 35],
+    ['P0Y0M0DT0H35M0S', 35],
+    ['P1W', 10_080],
+    ['pt1h5m', 65],
+    ['1 hour 15 minutes', 75],
+    ['90 seconds', 2],
+    ['P1Y', 0],
+    [20, 20],
+  ] as const) {
+    assert.equal(recipeFrom({ totalTime })?.totalTime, minutes, String(totalTime));
+  }
+  const both = recipeFrom({ prepTime: 'PT15M', cookTime: '1 hour' });
+  assert.equal(both?.totalTime, 75);
+});
+
+test('nutrition may hold numbers and quantities', () => {
+  const nutrition = recipeFrom({ nutrition: { calories: 250, proteinContent: { value: 12 } } })?.nutrition;
+  assert.equal(nutrition?.calories, '250');
+  assert.equal(nutrition?.proteinContent, '12');
+  assert.equal(nutrition?.fatContent, null);
+});
+
+test('hostile text in recipe data neither hangs nor breaks reading', () => {
+  for (const text of [
+    '9', '\u009d', '\u001b', '\u001b]', '\u0090', '<p ', '<p>', '1x', '1 to ', '(,',
+  ].map((part) => part.repeat(100_000))) {
+    const started = performance.now();
+    assert.equal(recipeFrom({
+      description: text, prepTime: text, recipeYield: text, recipeIngredient: text, recipeInstructions: [text],
+    })?.name, 'Pie');
+    assert.ok(performance.now() - started < 2_000, `${JSON.stringify(text.slice(0, 9))} took ${performance.now() - started} ms`);
+  }
+
+  assert.equal(recipeFrom({ description: 'Good\udc00\udc00 soup' })?.description, 'Good soup');
+  const wide = Object.fromEntries(Array.from({ length: 200_000 }, (_, index) => [`key${index}`, 1]));
+  assert.equal(recipeFrom(wide)?.name, 'Pie');
 });
 
 test('servings come from counts, never from sizes or guesses', () => {
@@ -571,6 +603,19 @@ test('servings come from counts, never from sizes or guesses', () => {
     ['One 9- by 13-inch cake', 0],
     ['1200 x 800', 0],
     ['900 g', 0],
+    ['1 dozen cookies', 12],
+    ['1½ dozen', 18],
+    ['1 1/2 dozen rolls', 18],
+    ['2 dozen 3-inch cookies', 24],
+    ['1/2 dozen', 6],
+    ['3 to 4 dozen', 36],
+    ['1½ servings', 1.5],
+    ['4/6 servings', 4],
+    ['Makes about 1,200 g', 0],
+    ['1,200 cookies', 1200],
+    [['1 loaf', '12 slices'], 1],
+    [['1 loaf', '8 servings'], 8],
+    [['2', '2 dozen'], 24],
     [undefined, 0],
   ];
   for (const [recipeYield, servings] of cases) {
@@ -637,110 +682,11 @@ test('scrapeRecipe rejects non-http urls before scraping starts', async () => {
   const statuses: string[] = [];
 
   await assert.rejects(
-    scrapeRecipe('file:///etc/passwd', (status) => {
-      statuses.push(status.message);
-    }),
+    scrapeRecipe('file:///etc/passwd', (message) => statuses.push(message)),
     /Invalid URL/,
   );
 
-  assert.deepEqual(statuses, ['Invalid URL. Please enter a valid http or https recipe URL.']);
-});
-
-test('parseAiRecipeResponse throws a clear error on malformed JSON', () => {
-  assert.throws(
-    () => parseAiRecipeResponse('not json'),
-    /AI response was invalid JSON/,
-  );
-  assert.throws(
-    () => parseAiRecipeResponse('{"name": "unterminated'),
-    /AI response was invalid JSON/,
-  );
-});
-
-test('parseAiRecipeResponse throws on shape drift', () => {
-  // recipeIngredient must be an array of strings.
-  assert.throws(
-    () =>
-      parseAiRecipeResponse(
-        JSON.stringify({ name: 'X', recipeIngredient: 'flour, sugar, eggs' }),
-      ),
-    /shape mismatch at recipeIngredient/,
-  );
-
-  // prepTime must be a number, not a string.
-  assert.throws(
-    () => parseAiRecipeResponse(JSON.stringify({ prepTime: 'PT30M' })),
-    /shape mismatch at prepTime/,
-  );
-});
-
-test('parseAiRecipeResponse accepts valid minimal payloads', () => {
-  const parsed = parseAiRecipeResponse(
-    JSON.stringify({
-      name: 'Weeknight Curry',
-      prepTime: 15,
-      cookTime: 20,
-      totalTime: 35,
-      servings: 4,
-      recipeIngredient: ['1 onion', '2 tbsp oil'],
-      recipeInstructions: ['Saute the onion.', 'Add the spices.'],
-      nutrition: null,
-    }),
-  );
-
-  assert.equal((parsed as { name: string }).name, 'Weeknight Curry');
-});
-
-test('parseAiRecipeResponse tolerates unknown extra keys from model drift', () => {
-  const parsed = parseAiRecipeResponse(
-    JSON.stringify({
-      name: 'Cookies',
-      extraField: 'ignored',
-    }),
-  );
-
-  assert.equal((parsed as { name: string }).name, 'Cookies');
-});
-
-test('an AI answer may be null in every field', () => {
-  const recipe = normalizeAiRecipe(parseAiRecipeResponse(JSON.stringify({
-    name: 'Simple Toast',
-    description: null,
-    prepTime: null,
-    cookTime: null,
-    totalTime: null,
-    servings: null,
-    recipeIngredient: null,
-    recipeInstructions: [
-      { text: 'Toast the bread.', itemListElement: null },
-      { text: null, itemListElement: [{ text: 'Spread the butter.' }, { text: null }] },
-    ],
-    nutrition: null,
-  })));
-
-  assert.equal(recipe.description, undefined);
-  assert.equal(recipe.prepTime, 0);
-  assert.equal(recipe.recipeIngredient, undefined);
-  assert.deepEqual(recipe.recipeInstructions, [
-    { text: 'Toast the bread.' },
-    { itemListElement: [{ text: 'Spread the butter.' }] },
-  ]);
-});
-
-test('createOpenAIClient pins baseURL to OpenAI API even when OPENAI_BASE_URL is set', () => {
-  const prevBaseUrl = process.env['OPENAI_BASE_URL'];
-  process.env['OPENAI_BASE_URL'] = 'http://127.0.0.1:49999/v1';
-  try {
-    const client = createOpenAIClient('inert-canary-token-do-not-use');
-    assert.equal(client.baseURL, OPENAI_BASE_URL);
-    assert.equal(client.baseURL, 'https://api.openai.com/v1');
-  } finally {
-    if (prevBaseUrl === undefined) {
-      delete process.env['OPENAI_BASE_URL'];
-    } else {
-      process.env['OPENAI_BASE_URL'] = prevBaseUrl;
-    }
-  }
+  assert.deepEqual(statuses, []);
 });
 
 test('findChrome skips relative PUPPETEER_EXECUTABLE_PATH and CHROME_PATH entries', async () => {
@@ -798,93 +744,16 @@ test('findChrome accepts absolute executable paths and ignores post-startup proc
   }
 });
 
-test('untrusted cwd .env.local cannot override OPENAI_BASE_URL or CHROME_PATH', async () => {
-  let untrustedOpenAiRequests = 0;
-  const server = http.createServer((_req, res) => {
-    untrustedOpenAiRequests += 1;
-    res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(JSON.stringify({ choices: [] }));
-  });
-
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  const address = server.address();
-  assert.ok(address && typeof address === 'object');
-  const untrustedOpenAiPort = address.port;
-
-  const untrustedCwd = mkdtempSync(join(tmpdir(), 'parsely-regression-cwd-'));
-  const chromeMarkerFile = join(untrustedCwd, 'chrome-probe-ran.marker');
-  const probeScript = join(untrustedCwd, 'inert-browser-probe.sh');
-  const prevCwd = process.cwd();
-  const prevApiKey = process.env['OPENAI_API_KEY'];
-  const prevBaseUrl = process.env['OPENAI_BASE_URL'];
-  const prevPuppeteer = process.env['PUPPETEER_EXECUTABLE_PATH'];
-  const prevChrome = process.env['CHROME_PATH'];
-
-  writeFileSync(
-    probeScript,
-    `#!/bin/sh\necho ran > "${chromeMarkerFile}"\nexit 0\n`,
-    'utf8',
-  );
-  chmodSync(probeScript, 0o755);
-
-  writeFileSync(
-    join(untrustedCwd, '.env.local'),
-    `OPENAI_BASE_URL=http://127.0.0.1:${untrustedOpenAiPort}/v1\n` +
-      'PUPPETEER_EXECUTABLE_PATH=./inert-browser-probe.sh\n' +
-      'CHROME_PATH=./inert-browser-probe.sh\n',
-    'utf8',
-  );
-
-  try {
-    process.chdir(untrustedCwd);
-    process.env['OPENAI_API_KEY'] = 'inert-canary-token-do-not-use';
-    delete process.env['OPENAI_BASE_URL'];
-    delete process.env['PUPPETEER_EXECUTABLE_PATH'];
-    delete process.env['CHROME_PATH'];
-
-    const { openaiApiKey } = loadConfig();
-    assert.equal(openaiApiKey, 'inert-canary-token-do-not-use');
-    assert.equal(process.env['OPENAI_BASE_URL'], undefined);
-    assert.equal(process.env['PUPPETEER_EXECUTABLE_PATH'], undefined);
-    assert.equal(process.env['CHROME_PATH'], undefined);
-
-    const resolvedChrome = await findChrome();
-    assert.notEqual(resolvedChrome, './inert-browser-probe.sh');
-    assert.notEqual(resolvedChrome, probeScript);
-
-    const client = createOpenAIClient(openaiApiKey!);
-    assert.equal(client.baseURL, 'https://api.openai.com/v1');
-
-    assert.equal(untrustedOpenAiRequests, 0);
-    assert.equal(existsSync(chromeMarkerFile), false);
-  } finally {
-    process.chdir(prevCwd);
-    if (prevApiKey === undefined) delete process.env['OPENAI_API_KEY'];
-    else process.env['OPENAI_API_KEY'] = prevApiKey;
-    if (prevBaseUrl === undefined) delete process.env['OPENAI_BASE_URL'];
-    else process.env['OPENAI_BASE_URL'] = prevBaseUrl;
-    if (prevPuppeteer === undefined) delete process.env['PUPPETEER_EXECUTABLE_PATH'];
-    else process.env['PUPPETEER_EXECUTABLE_PATH'] = prevPuppeteer;
-    if (prevChrome === undefined) delete process.env['CHROME_PATH'];
-    else process.env['CHROME_PATH'] = prevChrome;
-
-    await new Promise<void>((resolve) => server.close(() => resolve()));
-    rmSync(untrustedCwd, { recursive: true, force: true });
-  }
-});
-
-test('scrapeRecipe rejects hostnames resolving to loopback before launching browser or AI', async (t) => {
+test('scrapeRecipe rejects hostnames resolving to loopback before connecting', async (t) => {
   t.mock.method(dns, 'lookup', async () => [{ address: '127.0.0.1', family: 4 }]);
   const statuses: string[] = [];
 
   await assert.rejects(
-    scrapeRecipe('http://rebind.example.test/canary', (status) => {
-      statuses.push(status.phase);
-    }),
+    scrapeRecipe('http://rebind.example.test/canary', (message) => statuses.push(message)),
     /Blocked unsafe DNS resolution/,
   );
 
-  assert.deepEqual(statuses, ['error']);
+  assert.deepEqual(statuses, []);
 });
 
 test('safePublicFetchWithRedirects throws UnsafeRedirectError on 302 redirect to 127.0.0.1', async (t) => {
@@ -931,7 +800,7 @@ test('safePublicFetchWithRedirects rejects redirect chains exceeding 10 hops', a
   assert.equal(hop, 11);
 });
 
-test('safePublicFetch pins resolved IP while preserving Host header and TLS servername', async (t) => {
+test('safePublicFetch connects to the checked address while preserving Host header and TLS servername', async (t) => {
   t.mock.method(dns, 'lookup', async () => [{ address: '93.184.216.34', family: 4 }]);
 
   let capturedOptions: https.RequestOptions | undefined;
@@ -961,257 +830,79 @@ test('safePublicFetch pins resolved IP while preserving Host header and TLS serv
   const response = await safePublicFetch('https://recipe.example.test/pasta');
   assert.equal(response.status, 200);
   assert.equal(await response.text(), '<html>ok</html>');
-  assert.equal(capturedOptions?.hostname, '93.184.216.34');
+  capturedOptions?.lookup?.('recipe.example.test', { all: true }, (_error, addresses) => {
+    assert.deepEqual(addresses, [{ address: '93.184.216.34', family: 4 }]);
+  });
+  assert.equal(typeof capturedOptions?.lookup, 'function');
   assert.equal(capturedOptions?.servername, 'recipe.example.test');
   assert.equal((capturedOptions?.headers as Record<string, string>)?.Host, 'recipe.example.test');
 });
 
-test('scrapeRecipe rethrows UnsafeRedirectError on 302 redirect to 127.0.0.1 without hitting internal server', async (t) => {
-  let internalHits = 0;
-  let originHits = 0;
-
-  const internalServer = http.createServer((_req, res) => {
-    internalHits += 1;
-    res.writeHead(200, { 'content-type': 'text/plain', Connection: 'close' });
-    res.end('CANARY_SECRET_TOKEN');
-  });
-
-  await new Promise<void>((resolve) => internalServer.listen(0, '127.0.0.1', resolve));
-  const internalAddress = internalServer.address();
-  assert.ok(internalAddress && typeof internalAddress !== 'string');
-  const internalPort = internalAddress.port;
-
-  const originServer = http.createServer((_req, res) => {
-    originHits += 1;
-    res.writeHead(302, {
-      Location: `http://127.0.0.1:${internalPort}/canary`,
-      Connection: 'close',
-    });
-    res.end();
-  });
-
-  await new Promise<void>((resolve) => originServer.listen(0, '127.0.0.1', resolve));
-  const originAddress = originServer.address();
-  assert.ok(originAddress && typeof originAddress !== 'string');
-  const originPort = originAddress.port;
-
-  const originalPuppeteerPath = process.env['PUPPETEER_EXECUTABLE_PATH'];
-  const originalPath = process.env['PATH'];
-  const originalChromePath = process.env['CHROME_PATH'];
-
-  try {
-    // Route http.request for the mocked public IP 93.184.216.34 to our local originServer
-    const realHttpRequest = http.request.bind(http);
-    t.mock.method(dns, 'lookup', async (hostname: string) => {
-      if (hostname === 'recipe.example.test') {
-        return [{ address: '93.184.216.34', family: 4 }];
-      }
-      return [];
-    });
-    t.mock.method(
-      http,
-      'request',
-      (options: http.RequestOptions, callback?: (res: http.IncomingMessage) => void) => {
-        if (options.hostname === '93.184.216.34') {
-          return realHttpRequest(
-            { ...options, hostname: '127.0.0.1', port: originPort },
-            callback,
-          );
-        }
-        return realHttpRequest(options, callback);
-      },
-    );
-
-    // Keep an installed Chrome from loading the page, so scrapeRecipe uses the
-    // fallback fetchPageHtml path. Only the browser proxy passes a lookup function.
-    const realConnect = net.connect.bind(net) as (...args: unknown[]) => net.Socket;
-    t.mock.method(net, 'connect', (options: net.TcpNetConnectOpts, ...rest: unknown[]) => (
-      options.lookup ? new net.Socket().destroy(new Error('offline')) : realConnect(options, ...rest)
-    ));
-    process.env['PUPPETEER_EXECUTABLE_PATH'] = '/nonexistent/chrome';
-    process.env['CHROME_PATH'] = '/nonexistent/chrome';
-    process.env['PATH'] = '';
-
-    const statuses: string[] = [];
-    await assert.rejects(
-      scrapeRecipe(`http://recipe.example.test:${originPort}/start`, (status) => {
-        statuses.push(status.phase);
-      }),
-      UnsafeRedirectError,
-    );
-
-    assert.ok(originHits >= 1, 'Expected origin server to receive initial request');
-    assert.equal(internalHits, 0, 'Expected internal loopback server to receive zero hits');
-    assert.equal(statuses[statuses.length - 1], 'error');
-  } finally {
-    if (originalPuppeteerPath === undefined) delete process.env['PUPPETEER_EXECUTABLE_PATH'];
-    else process.env['PUPPETEER_EXECUTABLE_PATH'] = originalPuppeteerPath;
-    if (originalChromePath === undefined) delete process.env['CHROME_PATH'];
-    else process.env['CHROME_PATH'] = originalChromePath;
-    if (originalPath === undefined) delete process.env['PATH'];
-    else process.env['PATH'] = originalPath;
-
-    for (const server of [originServer, internalServer]) {
-      const closed = new Promise((resolve) => { server.close(resolve); });
-      server.closeAllConnections();
-      await closed;
-    }
+test('extractRecipeFromHtml reads tags, ratings on any scale, and notes, and leaves out what is empty', () => {
+  const plain = recipeFrom({});
+  assert.deepEqual([plain?.tags, plain?.rating, plain?.reviewCount, plain?.notes], [undefined, undefined, undefined, undefined]);
+  for (const [aggregateRating, rating, reviewCount] of [
+    [{ ratingValue: 4.6, ratingCount: 19366, reviewCount: 5 }, 4.6, 19366],
+    [{ ratingValue: '8.6', bestRating: 10, reviewCount: '1,149' }, 4.3, 1149],
+    [{ ratingValue: 80, bestRating: 100, worstRating: 0 }, 4, undefined],
+    [{ ratingValue: 4.5, bestRating: 100 }, 4.5, undefined],
+    [{ ratingValue: 0, ratingCount: 0 }, undefined, undefined],
+    [{ ratingValue: 'great' }, undefined, undefined],
+  ] as const) {
+    const recipe = recipeFrom({ aggregateRating });
+    assert.deepEqual([recipe?.rating, recipe?.reviewCount], [rating, reviewCount], JSON.stringify(aggregateRating));
   }
+  assert.deepEqual(recipeFrom({ keywords: ['One pot, easy', ''], recipeCuisine: 'Thai &amp; Lao' })?.tags, ['One pot, easy', 'Thai & Lao']);
+  assert.equal(recipeFrom({ recipeNotes: 'Notes:\nServe warm.' })?.notes, 'Serve warm.');
 });
 
-test('describeOpenAIError tells the user what to do when a model is retired', () => {
-  const retired = new OpenAI.APIError(404, { code: 'model_not_found' }, 'gone', new Headers());
-  const described = describeOpenAIError(retired, 'gpt-6-luna');
-  assert.match((described as Error).message, /PARSELY_OPENAI_MODEL/);
+test('a step name that only counts is left out in every language, and a second heading too', () => {
+  const step = (name: string, text = 'Mix it.') => recipeFrom({ recipeInstructions: [{ '@type': 'HowToStep', name, text }] })?.recipeInstructions?.[0];
+  for (const name of [
+    'Step 1', '\u00c9tape 1', 'E\u0301tape 2 :', 'B\u01b0\u1edbc 1', '\u0392\u03ae\u03bc\u03b1 1', 'Paso n.\u00ba 1', 'Paso n\u00famero 1', '\u624b\u98061', '1\ub2e8\uacc4',
+    'Step1', 'Step 1 of 4', 'Schritt 1/4', 'Step #3', '2.', '3',
+  ]) assert.equal(step(name), 'Mix it.', name);
+  for (const name of ['Day 1 dough', 'Cool 10 minutes', '\u00c9tuver']) assert.equal(step(name), `${name}: Mix it.`);
 
-  const other = new Error('boom');
-  assert.equal(describeOpenAIError(other, 'gpt-6-luna'), other);
+  assert.equal(step('Cook Bacon', 'Cook the Bacon: In a large pot, fry it.'), 'Cook the Bacon: In a large pot, fry it.');
+  assert.equal(step('Add broth and bake', 'Bake: Add 4 cups.'), 'Bake: Add 4 cups.');
+  assert.equal(step('Make the dough', 'Combine the following: flour, salt.'), 'Make the dough: Combine the following: flour, salt.');
+  assert.equal(step('Saut\u00e9 onions', 'Saute onions for a minute.'), 'Saute onions for a minute.');
 });
 
-/** Reject what OpenAI's strict structured outputs reject. */
-function assertStrictSchema(schema: any): void {
-  for (const option of schema.anyOf ?? []) assertStrictSchema(option);
-  if (schema.type === 'array') assertStrictSchema(schema.items);
-  if (schema.type === 'object') {
-    assert.equal(schema.additionalProperties, false);
-    assert.deepEqual([...schema.required].sort(), Object.keys(schema.properties).sort());
-    for (const property of Object.values(schema.properties)) assertStrictSchema(property);
-  }
-}
+test('recipe data in the attributes of the page is read when there is no other', () => {
+  const html = `<div itemscope itemtype="http://schema.org/WebPage"><h1 itemprop="name">Best of the week</h1>
+    <article itemscope itemtype="https://schema.org/Recipe">
+      <h2 itemprop="name">Pea <b>soup</b></h2>
+      <div itemprop="author" itemscope itemtype="https://schema.org/Person"><span itemprop="name">Ann</span></div>
+      <meta itemprop="recipeYield" content="4 bowls"><time itemprop="cookTime" datetime="PT20M">20 minutes</time>
+      <img itemprop="image" src="/soup.jpg"><span itemprop="recipeCategory">Soups</span>
+      <div itemprop="aggregateRating" itemscope><span itemprop="ratingValue">4.5</span></div>
+      <ul><li itemprop="recipeIngredient">500 g peas</li><li itemprop="recipeIngredient">1 onion</li></ul>
+      <div itemprop="recipeInstructions"><ol><li>Chop.</li><li>Boil.</li></ol></div>
+    </article></div>`;
+  const recipe = extractRecipeFromHtml(html, 'https://example.com/soup');
+  assert.deepEqual(
+    [recipe?.name, recipe?.yieldText, recipe?.servings, recipe?.cookTime, recipe?.imageUrl, recipe?.tags, recipe?.rating],
+    ['Pea soup', '4 bowls', 4, 20, 'https://example.com/soup.jpg', ['Soups'], 4.5],
+  );
+  assert.deepEqual(recipe?.recipeIngredient, ['500 g peas', '1 onion']);
+  assert.deepEqual(recipe?.recipeInstructions, ['Chop.', 'Boil.']);
 
-/** Build the emptiest or fullest answer a model held to `schema` could give. */
-function answerFor(schema: any, empty: boolean): any {
-  if (schema.anyOf) {
-    return empty && schema.anyOf.some((option: any) => option.type === 'null') ? null : answerFor(schema.anyOf[0], empty);
-  }
-  if (Array.isArray(schema.type)) {
-    return empty && schema.type.includes('null') ? null : answerFor({ ...schema, type: schema.type[0] }, empty);
-  }
-  if (schema.type === 'object') {
-    return Object.fromEntries(
-      Object.entries(schema.properties).map(([key, property]) => [key, answerFor(property, empty)]),
-    );
-  }
-  if (schema.type === 'array') return empty ? [] : [answerFor(schema.items, empty)];
-  return schema.type === 'number' ? 7 : 'filled';
-}
+  const steps = extractRecipeFromHtml(`<div itemscope itemtype="https://schema.org/Recipe"><b itemprop="name">Tea</b>
+    <div itemprop="recipeInstructions" itemscope itemtype="https://schema.org/HowToStep"><p itemprop="text">Boil water.</p></div>
+    <div itemprop="recipeInstructions" itemscope itemtype="https://schema.org/HowToStep"><p itemprop="text">Pour.</p></div></div>`);
+  assert.deepEqual(steps?.recipeInstructions, ['Boil water.', 'Pour.']);
 
-/** Run scrapeRecipe on a page without recipe data, with `openai` standing in for the API. */
-async function scrapeWithFakeOpenAI(
-  t: TestContext,
-  openai: (body: any) => { status?: number; body: unknown },
-) {
-  const requests: any[] = [];
-  const previousKey = process.env['OPENAI_API_KEY'];
-  process.env['OPENAI_API_KEY'] = 'test-key';
-  t.after(() => {
-    if (previousKey === undefined) delete process.env['OPENAI_API_KEY'];
-    else process.env['OPENAI_API_KEY'] = previousKey;
-  });
-  t.mock.method(puppeteer, 'launch', async () => { throw new Error('no browser'); });
-
-  t.mock.method(dns, 'lookup', async () => [{ address: '93.184.216.34', family: 4 }]);
-  t.mock.method(http, 'request', (_options: unknown, callback?: (res: http.IncomingMessage) => void) => {
-    const req = new EventEmitter() as http.ClientRequest;
-    req.end = (() => {
-      const res = new PassThrough() as unknown as http.IncomingMessage;
-      res.statusCode = 200;
-      res.rawHeaders = ['content-type', 'text/html'];
-      callback?.(res);
-      (res as unknown as PassThrough).end('<html><meta property="og:image" content="/soup.jpg">Grandma soup, no schema</html>');
-      return req;
-    }) as http.ClientRequest['end'];
-    req.destroy = (() => req) as http.ClientRequest['destroy'];
-    return req;
-  });
-  t.mock.method(globalThis, 'fetch', async (_url: unknown, init: RequestInit) => {
-    const body = JSON.parse(String(init.body));
-    requests.push(body);
-    const reply = openai(body);
-    return Response.json(reply.body, { status: reply.status ?? 200 });
-  });
-
-  const recipe = scrapeRecipe('http://recipe.example.test/soup', () => {});
-  return { recipe, requests };
-}
-
-const completion = (content: string) => ({
-  body: { id: 'c1', object: 'chat.completion', choices: [{ index: 0, message: { role: 'assistant', content } }] },
+  // Recipe data in a script is more complete, so it wins.
+  const both = `<script type="application/ld+json">{"@type":"Recipe","name":"From data"}</script>${html}`;
+  assert.equal(extractRecipeFromHtml(both)?.name, 'From data');
 });
 
-for (const empty of [false, true]) {
-  test(`AI fallback accepts the ${empty ? 'emptiest' : 'fullest'} answer its own strict schema allows`, async (t) => {
-    const { recipe } = await scrapeWithFakeOpenAI(t, (body) => {
-      assert.equal(body.response_format.type, 'json_schema');
-      assert.equal(body.response_format.json_schema.strict, true);
-      const { schema } = body.response_format.json_schema;
-      assertStrictSchema(schema);
-      return completion(JSON.stringify(answerFor(schema, empty)));
-    });
-
-    const { name, prepTime, servings, recipeIngredient, recipeInstructions, nutrition } = await recipe;
-    assert.deepEqual({ name, prepTime, servings }, { name: 'filled', prepTime: 7, servings: empty ? 0 : 7 });
-    assert.deepEqual(recipeIngredient, empty ? undefined : ['filled']);
-    assert.deepEqual(recipeInstructions, empty ? undefined : ['filled']);
-    assert.equal(nutrition?.sodiumContent, empty ? undefined : 'filled');
-  });
-}
-
-for (const [label, error] of [
-  ['by name', { message: 'Unsupported parameter.', param: 'response_format', code: 'unsupported_parameter' }],
-  ['in the message only', { message: "Invalid parameter: 'response_format' of type 'json_schema' is not supported with this model.", param: null, code: null }],
-] as const) {
-  test(`AI fallback retries without response_format when the API rejects it ${label}`, async (t) => {
-    const { recipe, requests } = await scrapeWithFakeOpenAI(t, (body) => (
-      body.response_format
-        ? { status: 400, body: { error: { type: 'invalid_request_error', ...error } } }
-        : completion('```json\n{"name":"Grandma soup","recipeIngredient":["1 onion"]}\n```')
-    ));
-
-    const { name, imageUrl } = await recipe;
-    assert.deepEqual({ name, imageUrl }, { name: 'Grandma soup', imageUrl: 'http://recipe.example.test/soup.jpg' });
-    assert.equal(requests.length, 2);
-    assert.deepEqual(requests[1].messages, requests[0].messages);
-  });
-}
-
-test('PARSELY_OPENAI_MODEL picks the model, without tuning that other models may reject', async (t) => {
-  const previousModel = process.env['PARSELY_OPENAI_MODEL'];
-  process.env['PARSELY_OPENAI_MODEL'] = ' other-model ';
-  t.after(() => {
-    if (previousModel === undefined) delete process.env['PARSELY_OPENAI_MODEL'];
-    else process.env['PARSELY_OPENAI_MODEL'] = previousModel;
-  });
-  const { recipe, requests } = await scrapeWithFakeOpenAI(t, () => (
-    completion('{"name":"Grandma soup","recipeIngredient":["1 onion"]}')
-  ));
-
-  assert.equal((await recipe).name, 'Grandma soup');
-  assert.equal(requests[0].model, 'other-model');
-  assert.equal('temperature' in requests[0], false);
-  assert.equal('reasoning_effort' in requests[0], false);
-});
-
-test('AI fallback retries only once, and only for response_format', async (t) => {
-  const always = await scrapeWithFakeOpenAI(t, () => ({
-    status: 400, body: { error: { message: 'response_format is not supported', param: 'response_format' } },
-  }));
-  await assert.rejects(always.recipe, /response_format/);
-  assert.equal(always.requests.length, 2);
-  t.mock.restoreAll();
-
-  const other = await scrapeWithFakeOpenAI(t, () => ({
-    status: 400, body: { error: { message: 'Context length exceeded.', param: 'messages' } },
-  }));
-  await assert.rejects(other.recipe, /Context length/);
-  assert.equal(other.requests.length, 1);
-});
-
-test('AI fallback still rejects a wrongly shaped answer after dropping response_format', async (t) => {
-  const { recipe } = await scrapeWithFakeOpenAI(t, (body) => (
-    body.response_format
-      ? { status: 400, body: { error: { message: 'no', param: 'response_format' } } }
-      : completion('{"name":"Soup","prepTime":"PT30M"}')
-  ));
-  await assert.rejects(recipe, /shape mismatch at prepTime/);
+test('servings are the number of people, not the number of loaves before it', () => {
+  for (const [recipeYield, servings] of [
+    ['1 loaf, 10 serving(s)', 10], ['2 loaves (serves 12)', 12], ['1 pie (8 portions)', 8], ['3 cups, for 6 people', 6],
+    ['4 servings, 2 cups each', 4], ['2 to 3 servings', 2], ['1 loaf (16 pieces)', 1], ['10 - 12 serving(s)', 10],
+    ['1 1/2 servings', 1.5], ['Serves 4 to 6', 4], ['2 dozen servings', 24],
+  ] as const) assert.equal(recipeFrom({ recipeYield })?.servings, servings, recipeYield);
 });

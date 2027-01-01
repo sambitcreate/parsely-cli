@@ -5,13 +5,14 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   exportRecipeMarkdown,
-  formatRecipeJson,
+  formatRecipeListMarkdown,
   formatRecipeMarkdown,
   fromEphemeralRecipe,
   fromMcpRecipeDetail,
 } from '../src/services/recipe-format.js';
+import { cookbookRecipeJson, readRecipeJson } from '../src/services/recipe-json.js';
 
-test('fromEphemeralRecipe and formatRecipeJson preserve full 22-field parity', () => {
+test('a recipe that was read keeps its details in JSON and Markdown', () => {
   const recipe = fromEphemeralRecipe(
     {
       id: 'ephem_1',
@@ -43,8 +44,6 @@ test('fromEphemeralRecipe and formatRecipeJson preserve full 22-field parity', (
       yieldText: '2 bowls',
       yieldQuantity: 2,
       yieldUnit: 'bowls',
-      ingredientSections: ['Broth', 'Noodles'],
-      instructionSections: ['Assembly'],
       video: {
         name: 'How to make Garlic Miso Ramen',
         url: 'https://example.com/video',
@@ -54,15 +53,14 @@ test('fromEphemeralRecipe and formatRecipeJson preserve full 22-field parity', (
     { saved: true, recipeId: 'rec_ramen', isPrivate: false },
   );
 
-  assert.equal(recipe.source, 'cloud');
   assert.equal(recipe.saved, true);
   assert.equal(recipe.recipeId, 'rec_ramen');
 
-  const parsed = JSON.parse(formatRecipeJson(recipe)) as Record<string, unknown>;
+  const parsed = readRecipeJson(recipe);
   assert.equal(parsed.title, 'Garlic Miso Ramen');
-  assert.equal(parsed.prepTime, 10);
-  assert.equal(parsed.cookTime, 20);
-  assert.equal(parsed.totalTime, 30);
+  assert.equal(parsed.prepTimeMinutes, 10);
+  assert.equal(parsed.cookTimeMinutes, 20);
+  assert.equal(parsed.totalTimeMinutes, 30);
   assert.equal(parsed.servings, 2);
   assert.equal(parsed.rating, 4.9);
   assert.equal(parsed.reviewCount, 120);
@@ -74,6 +72,14 @@ test('fromEphemeralRecipe and formatRecipeJson preserve full 22-field parity', (
   assert.match(md, /- \[ \] 2 packs ramen noodles/);
   assert.match(md, /1\. Simmer broth with miso\./);
   assert.match(md, /Calories: 520 kcal/);
+});
+
+test('what a page does not say is null in JSON, not 0', () => {
+  const json = readRecipeJson({ name: 'Toast', prepTime: 0, cookTime: 0, totalTime: 0, servings: 0, source: 'browser' });
+  assert.deepEqual(
+    [json.prepTimeMinutes, json.cookTimeMinutes, json.totalTimeMinutes, json.servings, json.createdAt, json.isPrivate],
+    [null, null, null, null, null, null],
+  );
 });
 
 test('fromMcpRecipeDetail converts cookbook detail to Recipe', () => {
@@ -102,7 +108,6 @@ test('fromMcpRecipeDetail converts cookbook detail to Recipe', () => {
     revision: 'v1',
   });
 
-  assert.equal(recipe.source, 'cookbook');
   assert.equal(recipe.saved, true);
   assert.equal(recipe.recipeId, 'rec_42');
   assert.equal(recipe.name, 'Lemon Tart');
@@ -110,19 +115,20 @@ test('fromMcpRecipeDetail converts cookbook detail to Recipe', () => {
 });
 
 test('fromMcpRecipeDetail reports the servings its ingredient amounts are for', () => {
-  const recipe = fromMcpRecipeDetail({
+  const detail = {
     recipeId: 'r1', title: 'Soup', description: null, imageUrl: null, folderId: null,
     isFavorite: false, isPinned: false, selectedServings: 8, totalTimeMinutes: null, tags: [],
     createdAt: 1, updatedAt: 1, sourceUrl: null, prepTimeMinutes: null, cookTimeMinutes: null,
     servings: 4, ingredients: [{ id: 'i1', text: '1 cup stock', checked: false }], instructions: [],
     nutrition: null, difficulty: null, truncated: true, revision: 'v1', personalNotes: 'Less salt',
-  });
+  };
+  const recipe = fromMcpRecipeDetail(detail);
   assert.equal(recipe.servings, 4);
-  assert.equal(JSON.parse(formatRecipeJson(recipe)).truncated, true);
+  assert.equal(cookbookRecipeJson(detail).truncated, true);
   assert.match(formatRecipeMarkdown(recipe), /## My notes\n\nLess salt/);
 });
 
-test('sections show above their own rows, and section names alone attach to nothing', () => {
+test('sections show above their own rows', () => {
   const payload = {
     id: 'e1', title: 'Tart', prepTime: 0, cookTime: 0, totalTime: 0, servings: null, createdAt: '2026-01-01T00:00:00.000Z',
     ingredients: [
@@ -134,9 +140,6 @@ test('sections show above their own rows, and section names alone attach to noth
       { id: 's1', step: 1, text: 'Heat the oven.' },
       { id: 's2', step: 2, text: 'Rub in the butter.', section: 'Crust' },
     ],
-    // As many names as steps, but not one name per step.
-    ingredientSections: ['Crust'],
-    instructionSections: ['Crust', 'Filling'],
   };
   const recipe = fromEphemeralRecipe(payload);
 
@@ -145,17 +148,9 @@ test('sections show above their own rows, and section names alone attach to noth
     '### Other', '', '- \\[ \\] Cream, to serve', '',
     '## Instructions', '', '1\\. Heat the oven\\.', '', '### Crust', '', '2\\. Rub in the butter\\.', '',
   ].join('\\n')));
-  const json = JSON.parse(formatRecipeJson(recipe));
+  const json = readRecipeJson(recipe);
   assert.deepEqual(json.ingredients.map((item: { section: string | null }) => item.section), ['Crust', 'Crust', null]);
-  assert.deepEqual(json.instructions[1], { id: 'step-2', step: 2, text: 'Rub in the butter.', section: 'Crust' });
-  assert.deepEqual(json.instructionSections, ['Crust', 'Filling']);
-
-  const namesOnly = fromEphemeralRecipe({
-    ...payload,
-    ingredients: payload.ingredients.map(({ section: _section, ...item }) => item),
-    instructions: payload.instructions.map(({ section: _section, ...step }) => step),
-  });
-  assert.doesNotMatch(formatRecipeMarkdown(namesOnly), /###/);
+  assert.deepEqual(json.instructions[1], { text: 'Rub in the butter.', section: 'Crust' });
 });
 
 test('Markdown gives servings and yield when they say different things', () => {
@@ -183,4 +178,37 @@ test('exportRecipeMarkdown never replaces an existing file', () => {
     process.chdir(previousCwd);
     fs.rmSync(dir, { recursive: true, force: true });
   }
+});
+
+test('the address that Parsely gives a file is not shown as its source', () => {
+  const recipe = fromEphemeralRecipe({
+    id: 'e1', title: 'Chili', prepTime: 0, cookTime: 0, totalTime: 0, servings: null, createdAt: '2026-01-01T00:00:00.000Z',
+    ingredients: [], instructions: [], originalUrl: 'parsely-cli://capture/0123456789abcdef',
+  });
+  assert.equal(readRecipeJson(recipe).sourceUrl, null);
+  assert.doesNotMatch(formatRecipeMarkdown(recipe), /Source|parsely-cli/);
+});
+
+test('text from a page cannot become HTML, a link or an image in Markdown', () => {
+  const markdown = formatRecipeMarkdown({
+    name: 'Cake <img src=x>',
+    description: '![x](https://track.example/p.png) and [click](javascript:alert(1)) or \\[two](https://a.example)',
+    prepTime: 0, cookTime: 0, totalTime: 0, servings: 0,
+    recipeIngredient: ['<script>alert(1)</script>', '[salt][1]', '1 cup sugar [optional]', 'Bake < 5 min'],
+    ingredientRowSections: ['<b>Top</b>'],
+    recipeInstructions: ['Mix.'],
+    tags: ['<i>sweet'],
+    notes: '[1]: https://a.example\n<!-- hidden',
+    nutrition: { calories: '<u>9' },
+    source: 'browser',
+  });
+  const list = formatRecipeListMarkdown([{
+    recipeId: 'rec_1', title: '![x](https://track.example/p.png) <img src=x>', isFavorite: true, isPinned: false,
+  }] as CookbookRecipeSummary[]);
+  // A backslash before each of these makes a Markdown reader show it as it is.
+  const live = (markdown + list).replace(/\\./g, '');
+  assert.doesNotMatch(live, /<[a-z/!]/i);
+  assert.doesNotMatch(live, /\[[^\]]*\][(\[:]/);
+  assert.match(markdown, /- \[ \] 1 cup sugar \[optional\]\n/);
+  assert.match(markdown, /- \[ \] Bake < 5 min\n/);
 });

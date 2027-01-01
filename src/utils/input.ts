@@ -4,11 +4,14 @@ import { basename, extname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { Readable } from 'node:stream';
 import { normalizeRecipeUrl } from './helpers.js';
-import { isValidParselyApiKey } from '../services/credentials.js';
+import { CliError, EXIT_CODES } from './errors.js';
+import { PARSELY_API_KEY_PREFIX } from '../services/credentials.js';
 import type { MultimodalKind, MultimodalParsePayload } from '../services/parsely-client.js';
 
 export const MAX_LOCAL_TEXT_BYTES = 200 * 1024; // 200 KB
-export const MAX_LOCAL_BINARY_BYTES = 4 * 1024 * 1024; // 4 MB, the server's limit
+/** Web pages and recipe data are read on this computer first, so they can be larger than what the server takes. */
+const MAX_LOCAL_PAGE_BYTES = 5 * 1024 * 1024;
+const MAX_LOCAL_BINARY_BYTES = 4 * 1024 * 1024; // 4 MB, the server's limit
 
 export type ClassifiedRecipeInput =
   | { type: 'url'; url: string }
@@ -73,11 +76,9 @@ export function looksLikeLocalFilePath(raw: string): boolean {
   return false;
 }
 
-function expandHomePath(rawPath: string): string {
-  if (rawPath.startsWith('~/')) {
-    return resolve(homedir(), rawPath.slice(2));
-  }
-  return resolve(rawPath);
+/** The shell leaves "~/" alone after an equals sign. */
+export function resolveUserPath(rawPath: string, cwd: string): string {
+  return rawPath.startsWith('~/') ? resolve(homedir(), rawPath.slice(2)) : resolve(cwd, rawPath);
 }
 
 function parseDataUri(raw: string): ClassifiedRecipeInput {
@@ -103,21 +104,21 @@ function parseDataUri(raw: string): ClassifiedRecipeInput {
 
 export function classifyRecipeInput(
   rawInput: string | undefined,
-  options: { cwd?: string; fileExists?: (path: string) => boolean; stdinIsTTY?: boolean } = {},
+  options: { cwd?: string; fileExists?: (path: string) => boolean } = {},
 ): ClassifiedRecipeInput {
   const exists = options.fileExists ?? existsSync;
   const cwd = options.cwd ?? process.cwd();
   const trimmed = rawInput?.trim() ?? '';
 
-  if (trimmed === '-' || (!trimmed && options.stdinIsTTY === false)) {
+  if (trimmed === '-') {
     return { type: 'stdin' };
   }
 
   if (!trimmed) {
-    throw new Error('No recipe URL, file path, or stdin provided.');
+    throw new CliError('Give a recipe link or file, or "-" for stdin. See `parsely help`.', EXIT_CODES.usage);
   }
 
-  if (isValidParselyApiKey(trimmed as unknown)) {
+  if (trimmed.includes(PARSELY_API_KEY_PREFIX)) {
     throw new Error('That looks like a Parsely API key, not a recipe. Run `parsely login` to use it.');
   }
 
@@ -152,9 +153,7 @@ export function classifyRecipeInput(
   }
 
   // Check if an existing local file or an explicit local path was given BEFORE trying URL coercion.
-  const resolvedCandidate = trimmed.startsWith('~/')
-    ? expandHomePath(trimmed)
-    : resolve(cwd, trimmed);
+  const resolvedCandidate = resolveUserPath(trimmed, cwd);
 
   if (exists(resolvedCandidate) || looksLikeLocalFilePath(trimmed)) {
     return buildLocalFileClassification(resolvedCandidate, exists);
@@ -210,6 +209,12 @@ export async function readStreamToBuffer(
   return Buffer.concat(chunks);
 }
 
+function sizeLimit(kind: MultimodalKind): { bytes: number; label: string } {
+  const bytes = kind === 'image' || kind === 'pdf' ? MAX_LOCAL_BINARY_BYTES
+    : kind === 'html' || kind === 'json' ? MAX_LOCAL_PAGE_BYTES : MAX_LOCAL_TEXT_BYTES;
+  return { bytes, label: bytes >= 1024 * 1024 ? `${bytes / (1024 * 1024)} MB` : `${bytes / 1024} KB` };
+}
+
 function detectTextKindFromContent(text: string): { kind: MultimodalKind; mimeType: string } {
   const trimmed = text.trim();
   if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
@@ -234,15 +239,17 @@ export async function readLocalInputPayload(
   stdinStream: Readable = process.stdin,
 ): Promise<MultimodalParsePayload> {
   if (classified.type === 'stdin') {
-    const buffer = await readStreamToBuffer(stdinStream, MAX_LOCAL_TEXT_BYTES);
+    const buffer = await readStreamToBuffer(stdinStream, MAX_LOCAL_PAGE_BYTES);
     if (buffer.includes(0) || buffer.subarray(0, 5).toString('latin1') === '%PDF-') {
       throw new Error('Stdin accepts text only. Pass images and PDFs as file paths.');
     }
     const text = buffer.toString('utf8').trim();
     if (!text) {
-      throw new Error('No recipe content received on stdin.');
+      throw new CliError('Nothing came in on stdin. Give a recipe link or file. See `parsely help`.', EXIT_CODES.usage);
     }
     const detected = detectTextKindFromContent(text);
+    const limit = sizeLimit(detected.kind);
+    if (buffer.byteLength > limit.bytes) throw new Error(`Stdin input exceeds the ${limit.label} limit.`);
     return {
       kind: detected.kind,
       mimeType: detected.mimeType,
@@ -251,6 +258,7 @@ export async function readLocalInputPayload(
     };
   }
 
+  const limit = sizeLimit(classified.kind);
   if (classified.type === 'data-uri') {
     const isBinary = classified.kind === 'image' || classified.kind === 'pdf';
     if (isBinary) {
@@ -258,8 +266,8 @@ export async function readLocalInputPayload(
         ? classified.content
         : Buffer.from(classified.content, 'utf8').toString('base64');
       const byteLength = Buffer.from(content, 'base64').byteLength;
-      if (byteLength > MAX_LOCAL_BINARY_BYTES) {
-        throw new Error(`Data URI payload exceeds the ${Math.floor(MAX_LOCAL_BINARY_BYTES / (1024 * 1024))} MB limit.`);
+      if (byteLength > limit.bytes) {
+        throw new Error(`Data URI payload exceeds the ${limit.label} limit.`);
       }
       return {
         kind: classified.kind,
@@ -272,8 +280,8 @@ export async function readLocalInputPayload(
     const text = classified.isBase64
       ? Buffer.from(classified.content, 'base64').toString('utf8')
       : classified.content;
-    if (Buffer.byteLength(text, 'utf8') > MAX_LOCAL_TEXT_BYTES) {
-      throw new Error(`Data URI text exceeds the ${Math.floor(MAX_LOCAL_TEXT_BYTES / 1024)} KB limit.`);
+    if (Buffer.byteLength(text, 'utf8') > limit.bytes) {
+      throw new Error(`Data URI text exceeds the ${limit.label} limit.`);
     }
     return {
       kind: classified.kind,
@@ -286,13 +294,11 @@ export async function readLocalInputPayload(
   // Local file
   const stats = statSync(classified.path);
   const isBinary = classified.kind === 'image' || classified.kind === 'pdf';
-  const maxBytes = isBinary ? MAX_LOCAL_BINARY_BYTES : MAX_LOCAL_TEXT_BYTES;
-  if (stats.size > maxBytes) {
-    const label = isBinary
-      ? `${Math.floor(MAX_LOCAL_BINARY_BYTES / (1024 * 1024))} MB`
-      : `${Math.floor(MAX_LOCAL_TEXT_BYTES / 1024)} KB`;
-    throw new Error(`File "${classified.filename}" exceeds the ${label} limit.`);
+  if (stats.size > limit.bytes) {
+    throw new Error(`File "${classified.filename}" exceeds the ${limit.label} limit.`);
   }
+
+  if (stats.size === 0) throw new Error(`File "${classified.filename}" is empty.`);
 
   const raw = readFileSync(classified.path);
   return {

@@ -1,11 +1,13 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { z } from 'zod';
+import { readRecipeData, readRecipeNotes, readRecipePage, type ReadRecipe } from './read-recipe-page.js';
 
 /**
- * A small in-memory Parsely cookbook behind the real MCP tool input schemas.
- * It keeps state, hides write tools from read-only keys, and words protocol
- * errors the way the MCP SDK does, so tests can check what a command changed.
+ * A small in-memory Parsely cookbook behind the real MCP tool input schemas and
+ * the two endpoints that read links and files. It keeps state, limits read-only
+ * keys, and words errors the way the real one does, so tests can check what a
+ * command changed.
  */
 
 const id = z.string().min(1).max(256);
@@ -99,10 +101,19 @@ export interface StoredRecipe {
   ingredients: string[];
   instructions: string[];
   tags: string[];
+  /** Sections and ticks, by the text of the line. An edited line loses them, as on the real server. */
+  marks?: Record<string, { section?: string; checked?: boolean }>;
   isFavorite: boolean;
+  isPinned: boolean;
   folderId: string | null;
+  sourceUrl: string | null;
+  imageUrl: string | null;
+  isPrivate: boolean;
   version: number;
 }
+
+type Answer = [status: number, body: object, headers?: Record<string, string>];
+type ParseRequest = Record<string, unknown>;
 
 class ToolFailure extends Error {
   constructor(readonly code: string, message: string) {
@@ -116,15 +127,27 @@ const missing = () => new ToolFailure('not_found', 'The requested cookbook resou
 export async function startFakeMcpServer(options: {
   apiKey: string;
   access?: 'cookbook-read' | 'cookbook-read-write';
+  /** When the key ends, in milliseconds. */
+  expiresAt?: number;
   /** Tools this server version does not have yet. */
   without?: ToolName[];
   /** Runs before each answer. It can wait, or return an HTTP status to fail with. */
   before?: (tool: string) => Promise<number | void>;
+  /** Answers a request to read a link or a file instead of this server. Files have no URL. */
+  parse?: (url: string, request: ParseRequest) => Answer | undefined | Promise<Answer | undefined>;
+  /** Web pages this server can fetch, by URL. */
+  pages?: Record<string, string>;
+  /** How many recipes can be read before the limit is reached. */
+  allowance?: number;
 }) {
   const access = options.access ?? 'cookbook-read-write';
   const recipes = new Map<string, StoredRecipe>();
   const folders = new Map<string, string>();
   const calls: string[] = [];
+  const parses: Array<{ path: string; request: ParseRequest }> = [];
+  /** Copies saved from a link or a file, so the same one is updated instead of saved twice. */
+  const copies = new Map<string, string>();
+  let allowance = options.allowance ?? Infinity;
   let nextId = 1;
 
   const revision = (recipe: StoredRecipe) => `rev-${recipe.recipeId}-${recipe.version}`;
@@ -144,16 +167,13 @@ export async function startFakeMcpServer(options: {
     if (!name || name === 'All Recipes' || name === 'Saved' || /\p{C}/u.test(name)) throw invalid();
     return name;
   };
-  const detail = ({ version: _version, ingredients, instructions, ...recipe }: StoredRecipe) => ({
+  const detail = ({ version: _version, isPrivate: _isPrivate, ingredients, instructions, marks = {}, ...recipe }: StoredRecipe) => ({
     ...recipe,
-    imageUrl: null,
-    isPinned: false,
     selectedServings: null,
     createdAt: 1,
     updatedAt: 1,
-    sourceUrl: null,
-    ingredients: ingredients.map((text, index) => ({ id: `ing-${index + 1}`, text, checked: false })),
-    instructions: instructions.map((text, index) => ({ id: `step-${index + 1}`, step: index + 1, text })),
+    ingredients: ingredients.map((text, index) => ({ id: `ing-${index + 1}`, text, checked: false, ...marks[text] })),
+    instructions: instructions.map((text, index) => ({ id: `step-${index + 1}`, step: index + 1, text, ...marks[text] })),
     checkedInstructionIds: [],
     cookModeStepIndex: null,
     nutrition: null,
@@ -181,7 +201,11 @@ export async function startFakeMcpServer(options: {
       instructions: ['Chop.'],
       tags: [],
       isFavorite: false,
+      isPinned: false,
       folderId: null,
+      sourceUrl: null,
+      imageUrl: null,
+      isPrivate: true,
       version: 1,
       ...fields,
     };
@@ -195,14 +219,17 @@ export async function startFakeMcpServer(options: {
   };
 
   const tools: { [T in Exclude<ToolName, 'parsely_connection_status'>]: (input: z.infer<(typeof TOOL_INPUT_SCHEMAS)[T]>) => object } = {
-    parsely_list_recipes: ({ limit = 20, folderId, favoritesOnly }) => {
+    parsely_list_recipes: ({ limit = 20, cursor, folderId, favoritesOnly, pinnedOnly }) => {
+      if (cursor !== undefined) throw invalid();
+      if (Number(folderId !== undefined) + Number(favoritesOnly === true) + Number(pinnedOnly === true) > 1) throw invalid();
       const all = [...recipes.values()].reverse().filter((recipe) => (
-        (folderId === undefined || recipe.folderId === folderId) && (!favoritesOnly || recipe.isFavorite)
+        (folderId === undefined || recipe.folderId === folderId)
+        && (!favoritesOnly || recipe.isFavorite) && (!pinnedOnly || recipe.isPinned)
       ));
       return { recipes: all.slice(0, limit).map(summary), nextCursor: null, hasMore: all.length > limit };
     },
     // Like the real one, this also looks at the ingredients.
-    parsely_search_recipes: ({ query, limit = 20 }) => ({
+    parsely_search_recipes: ({ query, limit = 10 }) => ({
       query,
       recipes: [...recipes.values()]
         .filter((recipe) => [recipe.title, ...recipe.ingredients].some((text) => text.toLowerCase().includes(query.toLowerCase())))
@@ -217,10 +244,11 @@ export async function startFakeMcpServer(options: {
       const hasMore = start + 2 < all.length;
       return { folders: all.slice(start, start + 2), nextCursor: hasMore ? String(start + 2) : null, hasMore };
     },
-    parsely_create_recipe: ({ sourceNotes, folderId, ...fields }) => {
+    // `sourceNotes` is stored, but not shown with the recipe.
+    parsely_create_recipe: ({ sourceNotes: _sourceNotes, folderId, ...fields }) => {
       if (folderId !== undefined) findFolder(folderId);
       return {
-        recipe: detail(addRecipe({ ...fields, notes: sourceNotes ?? null, folderId: folderId ?? null })),
+        recipe: detail(addRecipe({ ...fields, folderId: folderId ?? null })),
         isPrivate: true,
       };
     },
@@ -237,16 +265,17 @@ export async function startFakeMcpServer(options: {
       if (changed) recipes.set(recipeId, { ...next, version: recipe.version + 1 });
       return { recipe: detail(recipes.get(recipeId)!), changed };
     },
-    parsely_update_recipe: ({ recipeId, folderId }) => {
+    parsely_update_recipe: ({ recipeId, ...patch }) => {
       const recipe = findRecipe(recipeId);
+      const { folderId = recipe.folderId, isFavorite = recipe.isFavorite, isPinned = recipe.isPinned } = patch;
       if (folderId) findFolder(folderId);
-      const changed = folderId !== undefined && folderId !== recipe.folderId;
-      if (changed) recipe.folderId = folderId;
+      const changed = folderId !== recipe.folderId || isFavorite !== recipe.isFavorite || isPinned !== recipe.isPinned;
+      Object.assign(recipe, { folderId, isFavorite, isPinned });
       return {
         recipeId,
-        folderId: recipe.folderId,
-        isFavorite: false,
-        isPinned: false,
+        folderId,
+        isFavorite,
+        isPinned,
         selectedServings: null,
         checkedIngredientIds: [],
         checkedInstructionIds: [],
@@ -301,7 +330,7 @@ export async function startFakeMcpServer(options: {
     }
     calls.push(name);
     if (name === 'parsely_connection_status') {
-      const status = { authenticated: true, credential: 'api_key', access };
+      const status = { authenticated: true, credential: 'api_key', access, expiresAt: options.expiresAt };
       return { content: [{ type: 'text', text: 'Parsely authenticated this API key.' }], structuredContent: status };
     }
     let result: object;
@@ -321,15 +350,92 @@ export async function startFakeMcpServer(options: {
     };
   };
 
+  const saveCopy = (key: string, recipe: ReadRecipe, sourceUrl: string | null, isPrivate: boolean, folderId?: string) => {
+    const existing = recipes.get(copies.get(key) ?? '');
+    const fields = {
+      title: recipe.title,
+      description: recipe.description,
+      servings: recipe.servings,
+      prepTimeMinutes: recipe.prepTime || null,
+      cookTimeMinutes: recipe.cookTime || null,
+      totalTimeMinutes: recipe.totalTime || null,
+      ingredients: recipe.ingredients.map(({ text }) => text),
+      instructions: recipe.instructions.map(({ text }) => text),
+      tags: recipe.tags,
+      notes: recipe.notes,
+      imageUrl: recipe.image,
+      sourceUrl,
+      isPrivate,
+      folderId: folderId ?? existing?.folderId ?? null,
+    };
+    const saved = existing ? Object.assign(existing, fields, { version: existing.version + 1 }) : addRecipe(fields);
+    copies.set(key, saved.recipeId);
+    return saved;
+  };
+
+  const answerParse = (path: string, request: ParseRequest, bytes: number): Answer => {
+    const isLink = path === '/api/parse';
+    const { url, html, kind, content } = request as Record<string, string | undefined>;
+    const folderId = request.folderId as string | undefined;
+    const save = isLink ? request.autoSave !== false : request.save === true;
+    if (isLink && bytes > 600_000) return [413, { error: 'Request body too large (max 586 KB)' }];
+    if (isLink && Buffer.byteLength(html ?? '') > 500_000) return [400, { error: 'Invalid request data' }];
+    if (!isLink && kind !== 'image' && kind !== 'pdf' && Buffer.byteLength(content ?? '') > 200 * 1024) {
+      return [413, { error: 'Text input exceeds the 200 KB limit.' }];
+    }
+    if ((save || html !== undefined) && access !== 'cookbook-read-write') {
+      return [403, { error: 'This API key is read-only. Create a read-write key to save recipes.' }];
+    }
+    if (allowance <= 0) {
+      return [429, { error: 'Parse limit reached. Please try again later.', reset: Date.now() + 15 * 60_000 }];
+    }
+    allowance -= 1;
+    if (folderId !== undefined && !folders.has(folderId)) return [404, { error: 'Folder not found.' }];
+
+    if (isLink) {
+      const recipe = readRecipePage(html ?? options.pages?.[url!] ?? '');
+      if (!recipe) {
+        return [422, { error: 'Could not extract recipe details from this page. The page may not contain a recognizable recipe.' }];
+      }
+      const isPrivate = html !== undefined;
+      const saved = save ? saveCopy(url!, recipe, url!, isPrivate, folderId) : undefined;
+      const { title, description, image, ...data } = recipe;
+      return [200, {
+        success: true, autoSaved: save, recipeId: saved?.recipeId ?? 'rec_public', source: 'jsonld', cached: false,
+        recipe: { url, title, image, description, data: { description, ...data } },
+      }];
+    }
+
+    const recipe = kind === 'html' ? readRecipePage(content!)
+      : kind === 'json' ? readRecipeData(JSON.parse(content!))
+        : kind === 'text' || kind === 'markdown' ? readRecipeNotes(content!) : null;
+    if (!recipe) return [422, { error: 'Could not find a recipe in this input.' }];
+    const saved = save ? saveCopy(`${kind}:${request.mimeType}:${content}`, recipe, null, true, folderId) : undefined;
+    const { image, ...rest } = recipe;
+    return [200, {
+      success: true, saved: save, isPrivate: true, recipe: { id: 'file-1', ...rest, imageUrl: image },
+      ...(saved ? { recipeId: saved.recipeId, folderId: saved.folderId } : {}),
+    }];
+  };
+
   const server = http.createServer(async (req, res) => {
     const chunks: Buffer[] = [];
     for await (const chunk of req) chunks.push(chunk as Buffer);
-    const send = (status: number, body: unknown) => {
-      res.writeHead(status, { 'Content-Type': 'application/json' });
+    const send = (status: number, body: unknown, headers: Record<string, string> = {}) => {
+      res.writeHead(status, { 'Content-Type': 'application/json', ...headers });
       res.end(JSON.stringify(body));
     };
-    if (req.headers.authorization !== `Bearer ${options.apiKey}`) return send(401, { error: 'invalid_token' });
-    const { id: rpcId, method, params } = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const body = Buffer.concat(chunks);
+    const isParse = req.url === '/api/parse' || req.url === '/api/parse/multimodal';
+    if (req.headers.authorization !== `Bearer ${options.apiKey}`) {
+      return send(401, { error: isParse ? 'Invalid or expired Parsely API key.' : 'invalid_token' });
+    }
+    const request = JSON.parse(body.toString('utf8'));
+    if (isParse) {
+      parses.push({ path: req.url!, request });
+      return send(...(await options.parse?.(request.url ?? '', request) ?? answerParse(req.url!, request, body.byteLength)));
+    }
+    const { id: rpcId, method, params } = request;
     if (req.url !== '/mcp' || method !== 'tools/call') return send(404, { error: 'not_found' });
     const failure = await options.before?.(params.name);
     if (failure) return send(failure, { error: failure === 401 ? 'invalid_token' : 'service_unavailable' });
@@ -344,6 +450,8 @@ export async function startFakeMcpServer(options: {
     recipes,
     folders,
     calls,
+    /** Requests to read a link or a file. */
+    parses,
     addRecipe,
     addFolder,
     close: () => new Promise<void>((resolve) => { server.close(() => resolve()); server.closeAllConnections(); }),

@@ -1,13 +1,19 @@
-import { parse as parseDotenv } from 'dotenv';
 import dns from 'node:dns/promises';
-import { existsSync, readFileSync } from 'node:fs';
-import { homedir } from 'node:os';
-import { isAbsolute, join, resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 import net from 'node:net';
 
 const ANSI_ESCAPE_PATTERN =
-  /\u001B(?:\][^\u0007\u001B\u009C]*(?:\u0007|\u001B\\|\u009C)|[PX^_][^\u001B\u009C]*(?:\u001B\\|\u009C)|\[[0-?]*[ -/]*[@-~]|[ -/]+[0-~]|[0-?@-OQ-WY-Z\\`-~])|\u009D[^\u0007\u001B\u009C]*(?:\u0007|\u001B\\|\u009C)|[\u0090\u0098\u009E\u009F][^\u001B\u009C]*(?:\u001B\\|\u009C)|\u009B[0-?]*[ -/]*[@-~]/g;
+  /\u001B(?:\][^\u0007\u001B\u009C]*(?:\u0007|\u001B\\|\u009C)|[PX^_][^\u001B\u009C]*(?:\u001B\\|\u009C)|\[[0-?]*[ -/]*[@-~]|[ -/]+[0-~]|[0-?@-OQ-WY-Z\\`-~])|\u009D[^\u0007\u001B\u0080-\u009F]*(?:\u0007|\u001B\\|\u009C)|[\u0090\u0098\u009E\u009F][^\u001B\u0080-\u009F]*(?:\u001B\\|\u009C)|\u009B[0-?]*[ -/]*[@-~]/g;
 const CONTROL_CHAR_PATTERN = /[\u0000-\u0008\u000B-\u001F\u007F-\u009F]/g;
+/**
+ * Characters that reorder text, or that nobody can see, which can hide words from the person. Flags such
+ * as Scotland's need tag characters, and Chinese and Japanese ones can have a variation selector after them.
+ */
+const HIDDEN_CHAR_PATTERN =
+  /(\u{1F3F4}[\u{E0030}-\u{E0039}\u{E0061}-\u{E007A}]{3,6}\u{E007F}|\p{Script=Han}[\u{E0100}-\u{E01EF}])|[\u200B\u202A-\u202E\u2060-\u2064\u2066-\u2069\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/gu;
+/** Escapes can hide inside escapes. Past this depth only their first character goes. */
+const MAX_ESCAPE_DEPTH = 10;
 
 /**
  * Convert an ISO 8601 duration string (e.g. "PT1H30M") to total minutes.
@@ -17,16 +23,13 @@ export function isoToMinutes(duration: string | undefined): number {
   if (!duration || typeof duration !== 'string') return -1;
 
   const match = duration.match(
-    /^P(?:(\d+(?:\.\d+)?)D)?T?(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)S)?$/,
+    /^P(?:0+Y)?(?:0+M)?(?:(\d+(?:\.\d+)?)W)?(?:(\d+(?:\.\d+)?)D)?T?(?:(\d+(?:\.\d+)?)H)?(?:(\d+(?:\.\d+)?)M)?(?:(\d+(?:\.\d+)?)S)?$/i,
   );
   if (!match) return -1;
 
-  const days = Number.parseFloat(match[1] || '0');
-  const hours = Number.parseFloat(match[2] || '0');
-  const minutes = Number.parseFloat(match[3] || '0');
-  const seconds = Number.parseFloat(match[4] || '0');
+  const [weeks, days, hours, minutes, seconds] = match.slice(1).map((part) => Number.parseFloat(part || '0'));
 
-  return Math.ceil(days * 1440 + hours * 60 + minutes + seconds / 60);
+  return Math.ceil(weeks * 10_080 + days * 1440 + hours * 60 + minutes + seconds / 60);
 }
 
 /**
@@ -40,54 +43,15 @@ export function formatMinutes(mins: number): string {
   return m > 0 ? `${h}h ${m}m` : `${h}h`;
 }
 
-function resolveUserConfigPath(): string {
-  const xdgConfigHome = process.env['XDG_CONFIG_HOME']?.trim();
-  const baseDir =
-    xdgConfigHome && isAbsolute(xdgConfigHome)
-      ? xdgConfigHome
-      : join(homedir(), '.config');
-
-  return join(baseDir, 'parsely', '.env');
-}
-
-/**
- * Load allowlisted OpenAI configuration without mutating process.env.
- * Checks process.env.OPENAI_API_KEY first, then falls back to reading only
- * OPENAI_API_KEY from $XDG_CONFIG_HOME/parsely/.env or ~/.config/parsely/.env.
- */
-export function loadConfig(): { openaiApiKey?: string } {
-  const envApiKey = process.env['OPENAI_API_KEY'];
-  if (envApiKey) {
-    return {
-      openaiApiKey: envApiKey,
-    };
-  }
-
-  let raw: string;
-  try {
-    raw = readFileSync(resolveUserConfigPath(), 'utf8');
-  } catch {
-    return {
-      openaiApiKey: undefined,
-    };
-  }
-
-  const parsed = parseDotenv(raw);
-  return {
-    openaiApiKey: parsed['OPENAI_API_KEY'] || undefined,
-  };
-}
-
 export function sanitizeTerminalText(input: string): string {
   let sanitized = input;
-  let previous: string;
-
-  do {
-    previous = sanitized;
+  for (let depth = 0; depth < MAX_ESCAPE_DEPTH; depth += 1) {
+    const previous = sanitized;
     sanitized = sanitized.replace(ANSI_ESCAPE_PATTERN, '');
-  } while (sanitized !== previous);
+    if (sanitized === previous) break;
+  }
 
-  return sanitized.replace(CONTROL_CHAR_PATTERN, '');
+  return sanitized.replace(CONTROL_CHAR_PATTERN, '').replace(HIDDEN_CHAR_PATTERN, '$1');
 }
 
 /** Apply `sanitizeTerminalText` to every string in a parsed JSON value. */
@@ -103,7 +67,7 @@ export function sanitizeJsonStrings<T>(value: T): T {
 }
 
 export function sanitizeSingleLineInput(input: string): string {
-  return input.replace(/[\r\n]+/g, '');
+  return input.replace(/^[\r\n]+|[\r\n]+$/g, '').replace(/[\r\n]+/g, ' ');
 }
 
 /** Redirect and reader links that carry the real address in a parameter. */
@@ -137,7 +101,7 @@ function unwrapLink(url: string): string | null {
 
 /** Only parameters that never change the page. Others, such as `ref` or `si`, can. */
 const TRACKING_PARAM =
-  /^(?:utm_\w+|fbclid|gclid|gbraid|wbraid|dclid|msclkid|yclid|ttclid|twclid|igshid|igsh|mibextid|mc_cid|mc_eid|srsltid|_hsenc|_hsmi)(?:=|$)/i;
+  /^(?:utm_\w+|fbclid|gclid|gbraid|wbraid|dclid|msclkid|yclid|ttclid|twclid|igshid|igsh|mibextid|mc_cid|mc_eid|srsltid|_hsenc|_hsmi|__cf_chl_\w+)(?:=|$)/i;
 
 function stripTracking(url: string): string {
   const [address = '', ...fragment] = url.split('#');
@@ -149,7 +113,9 @@ function stripTracking(url: string): string {
 }
 
 export function normalizeRecipeUrl(input: string): string | null {
-  const trimmed = input.trim();
+  const trimmed = input.trim()
+    .replace(/[\t\r\n]/g, '')
+    .replace(/[\p{Cc}\p{Cf}]/gu, encodeURIComponent);
   if (!trimmed) return null;
 
   if (/^[a-z][a-z\d+.-]*:/i.test(trimmed) && !/^https?:\/\//i.test(trimmed)) {
@@ -467,7 +433,7 @@ function withDnsTimeout<T>(operation: () => Promise<T>, signal?: AbortSignal): P
   let onAbort: (() => void) | undefined;
 
   const timeoutPromise = new Promise<never>((_, reject) => {
-    timeout = setTimeout(() => reject(new Error('DNS lookup timed out')), DNS_TIMEOUT_MS);
+    timeout = setTimeout(() => reject(Object.assign(new Error('DNS lookup timed out'), { code: 'ETIMEDOUT' })), DNS_TIMEOUT_MS);
   });
 
   const abortPromise = signal
@@ -538,6 +504,19 @@ export async function resolvePublicHostAddresses(
   }
 
   return addresses;
+}
+
+/** Connection options that use addresses already checked, instead of looking the name up again. */
+export function connectToAddresses(addresses: string[]) {
+  const found = addresses.map((address) => ({ address, family: net.isIP(address) }));
+  return {
+    lookup: ((_host, options, callback) => {
+      if (options.all) callback(null, found);
+      else callback(null, found[0]!.address, found[0]!.family);
+    }) satisfies net.LookupFunction,
+    autoSelectFamily: true,
+    autoSelectFamilyAttemptTimeout: 1_000,
+  };
 }
 
 /**

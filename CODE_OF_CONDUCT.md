@@ -59,8 +59,11 @@ representative at an online or offline event.
 ## Enforcement
 
 Instances of abusive, harassing, or otherwise unacceptable behavior may be
-reported to the community leaders responsible for enforcement at
-[INSERT CONTACT METHOD HERE].
+reported to the community leaders responsible for enforcement in private on
+GitHub: open the Security tab of
+[this repository](https://github.com/sambitcreate/parsely-cli/security) and
+choose "Report a vulnerability". That form is private, and is also the place for
+reports that are not about security.
 All complaints will be reviewed and investigated promptly and fairly.
 
 All community leaders are obligated to respect the privacy and security of the

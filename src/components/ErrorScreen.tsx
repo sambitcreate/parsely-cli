@@ -2,13 +2,13 @@ import React, { useContext } from 'react';
 import { useScreenKeys } from '../hooks/useScreenKeys.js';
 import type { ThemeMode } from '../theme.js';
 import { Canvas } from '../ui/canvas.js';
-import { drawHeader, drawKeys, themeHint, type AccountStatus } from '../ui/parts.js';
+import { drawHeader, drawKeys, themeHint, type AccountStatus, type KeyHint } from '../ui/parts.js';
 import { fitText, wrapText } from '../utils/text-layout.js';
 import { Screen, ThemeModeContext } from './Screen.js';
 
 export function drawError(
   width: number, height: number, mode: ThemeMode,
-  view: { account: AccountStatus; message: string; tips: readonly string[] },
+  view: { account: AccountStatus; message: string; tips: readonly string[]; canRetry?: boolean },
 ): Canvas {
   const canvas = new Canvas(width, height);
   drawHeader(canvas, view.account);
@@ -28,18 +28,21 @@ export function drawError(
 
   canvas.panel(x, y, panelWidth, lines.length + 2, 'panel');
   lines.forEach(({ text, ...style }, index) => canvas.text(x + 3, y + 1 + index, text, style));
-  drawKeys(canvas, [['enter', 'try again'], ['esc', 'back'], ...themeHint(mode), ['ctrl+c', 'exit']]);
+  drawKeys(canvas, [
+    ...(view.canRetry ? [['enter', 'try again'] as KeyHint] : []), ['esc', 'back'], ['ctrl+c', 'exit'], ...themeHint(mode),
+  ]);
   return canvas;
 }
 
 export function ErrorScreen({ width, height, account, message, tips, onRetry, onBack }: {
   width: number; height: number; account: AccountStatus; message: string; tips: readonly string[];
-  onRetry: () => void; onBack: () => void;
+  /** Left out when trying again cannot help. */
+  onRetry?: () => void; onBack: () => void;
 }) {
   const mode = useContext(ThemeModeContext);
   useScreenKeys((_input, key) => {
-    if (key.return) onRetry();
+    if (key.return) onRetry?.();
     else if (key.escape) onBack();
   });
-  return <Screen canvas={drawError(width, height, mode, { account, message, tips })} />;
+  return <Screen canvas={drawError(width, height, mode, { account, message, tips, canRetry: Boolean(onRetry) })} />;
 }

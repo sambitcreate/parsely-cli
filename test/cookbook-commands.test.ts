@@ -7,9 +7,11 @@ import path from 'node:path';
 import { PassThrough, Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { runCliCommand } from '../src/cli-commands.js';
+import { GUIDE } from '../src/guide.js';
 import { saveCredentials } from '../src/services/credentials.js';
+import { ScrapeError, type Recipe } from '../src/services/scraper.js';
 import { parseCliArgs } from '../src/utils/cli-args.js';
-import { exitCodeForError } from '../src/utils/errors.js';
+import { describeError, exitCodeForError, ReadingError } from '../src/utils/errors.js';
 import { startFakeMcpServer } from './support/fake-mcp-server.js';
 
 const API_KEY = `parsely_mcp_v1_${'c'.repeat(16)}_${'d'.repeat(43)}`;
@@ -25,23 +27,29 @@ async function setup(t: TestContext, options: Partial<Parameters<typeof startFak
     fs.rmSync(configDir, { recursive: true, force: true });
   });
 
-  const cli = async (args: string[], run: { stdin?: string; apiKey?: string | null } = {}) => {
+  const cli = async (args: string[], run: { stdin?: string; apiKey?: string | null; here?: Recipe | Error } = {}) => {
     const apiKey = run.apiKey === undefined ? API_KEY : run.apiKey;
     const env = { PARSELY_API_URL: server.baseUrl, ...(apiKey ? { PARSELY_API_KEY: apiKey } : {}) };
     let out = '';
+    let err = '';
     const stdout = new PassThrough().on('data', (chunk) => { out += chunk; });
+    const stderr = new PassThrough().on('data', (chunk) => { err += chunk; });
     try {
       const { exitCode } = await runCliCommand(parseCommand(args), {
         stdout,
-        stderr: new PassThrough(),
+        stderr,
         stdin: Readable.from(run.stdin ? [run.stdin] : []),
         stdinIsTTY: false,
         stdoutIsTTY: false,
         cwd: configDir,
         env,
         credentialOptions: { configDir, keychainBackend: null, env },
+        scrapeLocalUrl: async () => {
+          if (!run.here || run.here instanceof Error) throw run.here ?? new Error('unexpected link');
+          return structuredClone(run.here);
+        },
       });
-      return { code: exitCode ?? 0, out, err: '' };
+      return { code: exitCode ?? 0, out, err };
     } catch (error) {
       return { code: exitCodeForError(error), out, err: (error as Error).message };
     }
@@ -51,7 +59,7 @@ async function setup(t: TestContext, options: Partial<Parameters<typeof startFak
 
 function parseCommand(args: string[]) {
   const command = parseCliArgs(args);
-  assert.ok(command.kind !== 'help' && command.kind !== 'version');
+  assert.ok(command.kind !== 'help' && command.kind !== 'version' && command.kind !== 'guide');
   return command;
 }
 
@@ -88,7 +96,7 @@ test('get, edit and conflict: a list edit needs the current revision and never o
   assert.match(noRevision.err, new RegExp(`parsely get ${recipeId} --json`));
 
   const { revision } = JSON.parse((await cli(['get', recipeId, '--json'])).out);
-  const input = JSON.stringify({ ingredients: ['2 onions', 'salt'], title: 'From input', expectedRevision: revision });
+  const input = JSON.stringify({ ingredients: ['2 onions', 'salt'], title: 'From input', revision });
   const edited = await cli(['edit', recipeId, '--input', '-', '--title', 'Onion soup', '--json'], { stdin: input });
   assert.equal(edited.code, 0, edited.err);
   assert.deepEqual(server.recipes.get(recipeId)?.ingredients, ['2 onions', 'salt']);
@@ -99,6 +107,20 @@ test('get, edit and conflict: a list edit needs the current revision and never o
   assert.equal(stale.code, 5);
   assert.match(stale.err, new RegExp(`Run \`parsely get ${recipeId} --json\` again`));
   assert.deepEqual(server.recipes.get(recipeId)?.instructions, ['Chop.']);
+});
+
+test('edit refuses what reading a link printed, which does not know the saved notes', async (t) => {
+  const { server, cli } = await setup(t);
+  const here: Recipe = {
+    name: 'Soup', prepTime: 0, cookTime: 0, totalTime: 0, servings: 2, recipeIngredient: ['1 leek'], recipeInstructions: ['Boil.'], source: 'browser',
+  };
+  const read = JSON.parse((await cli(['https://example.com/soup', '--json'], { here })).out);
+  server.recipes.get(read.recipeId)!.personalNotes = 'Less salt';
+  const edited = await cli(['edit', read.recipeId, '--input', '-', '--json'], { stdin: JSON.stringify({ ...read, title: 'Leek soup' }) });
+  assert.equal(edited.code, 2);
+  assert.match(edited.err, new RegExp(`parsely get ${read.recipeId} --json`));
+  assert.equal(server.recipes.get(read.recipeId)?.personalNotes, 'Less salt');
+  assert.equal(server.recipes.get(read.recipeId)?.title, 'Soup');
 });
 
 test('edit clears a field with an empty value', async (t) => {
@@ -218,6 +240,13 @@ test('in a terminal, remove and folders delete name the target and act only on y
   assert.equal(server.folders.size, 1);
   await answer(['folders', 'delete', 'dinner'], 'yes').run;
   assert.equal(server.folders.size, 0);
+
+  // A program reads JSON, and cannot answer.
+  for (const args of [['remove', recipeId, '--json'], ['folders', 'delete', 'dinner', '--json']]) {
+    const { run, asked } = answer(args, 'y');
+    await assert.rejects(run, /Add --yes/);
+    assert.equal(asked(), '');
+  }
 });
 
 test('a read-only key, a rejected key, and no key are told apart from an older server', async (t) => {
@@ -235,7 +264,7 @@ test('a read-only key, a rejected key, and no key are told apart from an older s
   ]) {
     const refused = await readOnly.cli(args);
     assert.equal(refused.code, 3, args.join(' '));
-    assert.match(refused.err, /This API key is read-only/);
+    assert.match(refused.err, /^This key is read only\. Create one with Full access to save recipes\.$/);
     assert.equal(refused.out, '');
   }
   assert.equal((await readOnly.cli(['folders'])).code, 0);
@@ -245,7 +274,7 @@ test('a read-only key, a rejected key, and no key are told apart from an older s
   assert.match(wrongKey.err, /expired or revoked/);
   const loggedOut = await readOnly.cli(['remove', recipeId, '--yes'], { apiKey: null });
   assert.equal(loggedOut.code, 3);
-  assert.match(loggedOut.err, /Not logged in/);
+  assert.match(loggedOut.err, /You are not signed in\. Run `parsely login`/);
 
   const malformed = await readOnly.cli(['folders'], { apiKey: 'not-a-key' });
   assert.equal(malformed.code, 3);
@@ -280,19 +309,23 @@ test('login refuses a malformed key as an access problem and stores nothing', as
 test('bad input is explained: misuse exits 2 before any request, server limits exit 1', async (t) => {
   const { server, cli, configDir } = await setup(t);
   const { recipeId } = server.addRecipe({ title: 'Soup' });
+  fs.writeFileSync(path.join(configDir, 'typo.json'), JSON.stringify({ title: 'T', titel: 'T', ingredients: [], instructions: [] }));
   fs.writeFileSync(path.join(configDir, 'recipe.json'), JSON.stringify({ title: 'T', ingredients: 'flour', steps: [] }));
 
   const complete = ['create', '--title', 'T', '--ingredient', 'i', '--step', 's'];
   for (const [args, message] of [
-    [['create', '--title', 'T', '--ingredient', 'i'], /instructions is required/],
+    [['create', '--title', 'T', '--ingredient', 'i'], /--step is required/],
     [['create', '--input', 'recipe.json'], /ingredients .*expected array.*"steps"/],
-    [['create', '--title', 'T', '--ingredient', 'i', '--step', 's', '--personal-notes', 'n'], /personalNotes/],
+    [['create', '--title', 'T', '--ingredient', 'i', '--step', 's', '--personal-notes', 'n'], /--personal-notes does not apply to `parsely create`/],
+    [['edit', recipeId, '--prep-time', '5'], /--prep-time does not apply to `parsely edit`/],
+    [['create', '--input', 'nowhere.json'], /Could not read --input nowhere\.json/],
+    [['create', '--input', 'typo.json'], /"titel"/],
     [['edit', recipeId], /Nothing to change/],
     [['edit', recipeId, '--servings', 'four'], /--servings/],
     [['edit', recipeId, '--title', 'T', '--output', 'x.json'], /--output/],
     [['move', recipeId], /--no-folder/],
-    [['list', '--title', 'T'], /only apply to/],
-    [['folders', 'create', 'Week', 'night'], /Quote names/],
+    [['list', '--title', 'T'], /--title does not apply to `parsely list`/],
+    [['folders', 'create', 'Week', 'night'], /^Usage: parsely folders\n/],
     [['folders', 'remove', 'Dinner'], /Usage/],
     [['remove', recipeId, '--folder', 'Dinner'], /--folder does not apply/],
     [[...complete, '--folder='], /Missing value after --folder/],
@@ -302,19 +335,19 @@ test('bad input is explained: misuse exits 2 before any request, server limits e
     [[...complete, '--limit', '3'], /--limit does not apply/],
     [[...complete, '--save'], /--save does not apply/],
     [[...complete, '--favorites'], /--favorites does not apply/],
-    [['get', recipeId, 'extra'], /one recipe ID/],
-    [['list', 'Dinner'], /takes options only/],
-    [['status', 'extra'], /takes options only/],
-    [['logout', 'extra'], /takes options only/],
+    [['get', recipeId, 'extra'], /^Usage: parsely get <recipeId>$/],
+    [['list', 'Dinner'], /^Usage: parsely list$/],
+    [['status', 'extra'], /^Usage/],
+    [['logout', 'extra'], /^Usage/],
     [['login', '--json'], /--json does not apply to `parsely login`/],
     [['logout', '--json'], /--json does not apply/],
     [['logout', '--api-url', 'https://example.com'], /--api-url does not apply/],
-    [['folders', '--yes'], /--yes does not apply/],
-    [['folders', 'create', 'Foo', '--yes'], /--yes does not apply to `parsely folders create`/],
-    [['folders', 'rename', 'Foo', 'Bar', '--yes'], /--yes does not apply/],
-    [[''], /URL or file is empty/],
-    [['  ', '--json'], /URL or file is empty/],
-    [['--', ''], /URL or file is empty/],
+    [['folders', '--yes'], /--yes only applies to `parsely folders delete`/],
+    [['folders', 'create', 'Foo', '--yes'], /--yes only applies/],
+    [['folders', 'rename', 'Foo', 'Bar', '--yes'], /--yes only applies/],
+    [[''], /link or file is empty/],
+    [['  ', '--json'], /link or file is empty/],
+    [['--', ''], /link or file is empty/],
     [['get', recipeId, '--output', ' '], /Missing value after --output/],
     [['list', '--folder', ''], /Missing value after --folder/],
     [['login', '--api-url', 'not-a-url'], /Invalid Parsely API URL/],
@@ -332,8 +365,18 @@ test('bad input is explained: misuse exits 2 before any request, server limits e
   const limit = await cli(['edit', recipeId, '--servings', '0']);
   assert.equal(limit.code, 1);
   assert.match(limit.err, /^Parsely did not accept this input: .*at servings$/m);
-  const badId = await cli(['remove', 'nonsense', '--yes']);
-  assert.match(badId.err, /did not accept this recipe ID/);
+
+  const search = await cli(['search', 'x'.repeat(300)]);
+  assert.equal(search.code, 1);
+  assert.match(search.err, /^Parsely did not accept this input: .*at query$/m);
+  const page = await cli(['list', '--cursor', 'bogus']);
+  assert.equal(page.code, 1);
+  assert.match(page.err, /--cursor[^]*without it/);
+  const badServer = await runCliCommand(parseCommand(['status']), {
+    stdout: new PassThrough(), env: { PARSELY_API_URL: 'http://parsely.us' },
+    credentialOptions: { configDir, keychainBackend: null, env: {} },
+  }).catch(exitCodeForError);
+  assert.equal(badServer, 2);
 });
 
 test('create warns about duplicates when the recipe may have been saved without an answer', async () => {
@@ -371,37 +414,430 @@ test('create warns about duplicates when the recipe may have been saved without 
   );
 });
 
-test('the installed command passes these outcomes on as exit codes, with errors on stderr', async (t) => {
-  const { server, configDir } = await setup(t, { access: 'cookbook-read' });
+test('a stop signal ends a command at once', async (t) => {
+  let asked = () => {};
+  const { server, configDir } = await setup(t, { before: () => { asked(); return new Promise(() => {}); } });
+  const env = {
+    PATH: process.env['PATH'], HOME: configDir, PARSELY_DISABLE_KEYCHAIN: '1',
+    PARSELY_API_KEY: API_KEY, PARSELY_API_URL: server.baseUrl,
+  };
+  for (const [signal, expected] of [['SIGTERM', 143], ['SIGHUP', 129]] as const) {
+    const waiting = new Promise<void>((resolve) => { asked = resolve; });
+    const child = spawn(process.execPath, ['--import', 'tsx', cliPath, 'folders'], { cwd: path.dirname(cliPath), env });
+    const exited = new Promise((resolve) => { child.once('exit', resolve); });
+    await waiting;
+    child.kill(signal);
+    assert.equal(await exited, expected);
+  }
+
+  // Taking this page apart needs far longer than the test.
+  const file = path.join(configDir, 'deep.html');
+  fs.writeFileSync(file, `<title>Deep</title>${'<ul><li>'.repeat(200_000)}`);
+  const child = spawn(process.execPath, ['--import', 'tsx', cliPath, file, '--no-save'], { cwd: path.dirname(cliPath), env });
+  const exited = new Promise((resolve) => { child.once('exit', resolve); });
+  await new Promise((resolve) => { setTimeout(resolve, 2_500); });
+  child.kill('SIGTERM');
+  const slow = setTimeout(() => child.kill('SIGKILL'), 3_000);
+  assert.equal(await exited, 143);
+  clearTimeout(slow);
+});
+
+/** Runs the installed command, as a script would. */
+async function runInstalled(args: string[], { cwd, env = {} }: { cwd: string; env?: NodeJS.ProcessEnv }) {
+  const child = spawn(process.execPath, [tsxPath, cliPath, ...args], {
+    cwd,
+    env: { PATH: process.env['PATH'], HOME: cwd, XDG_CONFIG_HOME: cwd, PARSELY_DISABLE_KEYCHAIN: '1', ...env },
+  });
+  let out = '';
+  let err = '';
+  child.stdout.on('data', (chunk) => { out += chunk; });
+  child.stderr.on('data', (chunk) => { err += chunk; });
+  child.stdin.end('y\n');
+  const code = await new Promise<number | null>((resolve, reject) => {
+    child.once('error', reject);
+    child.once('close', resolve);
+  });
+  return { code, out, err };
+}
+
+test('the installed command tells scripts what went wrong with an exit code, a sentence, or JSON', async (t) => {
+  const { server, configDir: cwd } = await setup(t, { access: 'cookbook-read', allowance: 0 });
+  const { recipeId } = server.addRecipe({ title: 'Soup' });
+  fs.writeFileSync(path.join(cwd, 'notes.txt'), '# Soup');
+  const env = { PARSELY_API_KEY: API_KEY, PARSELY_API_URL: server.baseUrl };
+
+  const fine = await runInstalled(['folders', '--json'], { cwd, env });
+  assert.deepEqual(fine, { code: 0, out: '{\n  "folders": []\n}\n', err: '' });
+  const sentence = await runInstalled(['get', 'rec_404'], { cwd, env });
+  assert.deepEqual([sentence.code, sentence.out], [4, '']);
+  assert.match(sentence.err, /^No recipe with the ID "rec_404"/);
+
+  await Promise.all(([
+    [['remove', recipeId, '--json'], { code: 'usage', exitCode: 2 }],
+    [['--json', 'folder'], { code: 'usage', exitCode: 2 }],
+    [['list', '--json', '--bogus'], { code: 'usage', exitCode: 2 }],
+    [['list', '--json'], { code: 'not_signed_in', exitCode: 3 }, {}],
+    [['list', '--json'], { code: 'key_rejected', exitCode: 3 }, { ...env, PARSELY_API_KEY: API_KEY.replaceAll('d', 'e') }],
+    [['remove', recipeId, '--yes', '--json'], { code: 'read_only', exitCode: 3 }],
+    [['get', 'rec_404', '--json'], { code: 'not_found', exitCode: 4 }],
+    [['notes.txt', '--no-save', '--json'], { code: 'rate_limited', exitCode: 6, retryAfterSeconds: 900 }],
+    [['list', '--json'], { code: 'unavailable', exitCode: 6 }, { ...env, PARSELY_API_URL: 'http://127.0.0.1:9' }],
+    [['nowhere.txt', '--json'], { code: 'error', exitCode: 1 }],
+  ] as Array<[string[], object, NodeJS.ProcessEnv?]>).map(async ([args, expected, ownEnv = env]) => {
+    const { code, out, err } = await runInstalled(args, { cwd, env: ownEnv });
+    assert.equal(out, '');
+    assert.match(err, /^[^\n]+\n$/, 'one line');
+    const { message, ...error } = JSON.parse(err).error;
+    assert.deepEqual(error, expected, args.join(' '));
+    assert.equal(code, error.exitCode);
+    assert.ok(message.length > 10);
+  }));
+  assert.equal(server.recipes.size, 1);
+});
+
+test('without a link or a file it ends at once, also when stdin stays open', async (t) => {
+  const { configDir } = await setup(t);
+  const child = spawn(process.execPath, ['--import', 'tsx', cliPath, '--json'], {
+    cwd: path.dirname(cliPath), env: { PATH: process.env['PATH'], HOME: configDir, PARSELY_DISABLE_KEYCHAIN: '1' },
+  });
+  let err = '';
+  child.stderr.on('data', (chunk) => { err += chunk; });
+  const giveUp = setTimeout(() => child.kill('SIGKILL'), 10_000);
+  const code = await new Promise((resolve) => { child.once('close', resolve); });
+  clearTimeout(giveUp);
+  assert.equal(code, 2);
+  assert.match(JSON.parse(err).error.message, /Give a recipe link or file, or "-" for stdin/);
+});
+
+test('a page without a recipe has its own error code', () => {
+  const cause = new ScrapeError('No recipe data was found on this page.', 'no-recipe');
+  const { code, exitCode } = describeError(new ReadingError(cause.message, { noRecipe: true }, cause));
+  assert.deepEqual({ code, exitCode }, { code: 'no_recipe', exitCode: 1 });
+});
+
+test('login in a terminal opens the page for keys, names the server, and tells what the key can do', async (t) => {
+  const expiresAt = Date.now() + 2 * 86_400_000 - 60_000;
+  const { server, configDir } = await setup(t, { access: 'cookbook-read', expiresAt });
+  const env = { PARSELY_API_URL: server.baseUrl };
+  const login = async (args: string[], { terminal = true } = {}) => {
+    const opened: string[] = [];
+    let asked = '';
+    let out = '';
+    const stdin = new PassThrough();
+    await runCliCommand(parseCommand(['login', ...args]), {
+      stdin,
+      stdout: new PassThrough().on('data', (chunk) => { out += chunk; }),
+      stderr: new PassThrough().on('data', (chunk) => {
+        asked += chunk;
+        if (asked.includes('Paste your API key') && !stdin.writableEnded) stdin.end(`${API_KEY}\n`);
+      }),
+      ...(terminal ? {} : { stdin: Readable.from([`${API_KEY}\n`]) }),
+      stdinIsTTY: terminal,
+      env,
+      credentialOptions: { configDir, keychainBackend: null, env },
+      openUrl: async (url) => { opened.push(url); return false; },
+    });
+    return { opened, asked, out };
+  };
+  const keysPage = `${server.baseUrl}/settings/api-keys`;
+
+  const first = await login([]);
+  assert.deepEqual(first.opened, [keysPage]);
+  assert.match(first.asked, new RegExp(`Signing in to ${server.baseUrl}[^]*${keysPage}[^]*Full access[^]*Paste your API key for 127\\.0\\.0\\.1:\\d+: `));
+  assert.ok(!first.asked.includes(API_KEY) && !first.out.includes(API_KEY));
+  const date = new Date(expiresAt).toLocaleDateString('en-GB', { day: 'numeric', month: 'long', year: 'numeric' });
+  assert.match(first.out, new RegExp(`Access:  read only\\. [^]*Full access[^]*Expires: ${date} \\(in 2 days\\)`));
+
+  const quiet = await login(['--no-browser']);
+  assert.deepEqual(quiet.opened, []);
+  assert.ok(quiet.asked.includes(keysPage));
+  const piped = await login([], { terminal: false });
+  assert.deepEqual([piped.opened, piped.asked], [[], '']);
+
+  const status = async (...args: string[]) => {
+    let out = '';
+    await runCliCommand(parseCommand(['status', ...args]), {
+      stdout: new PassThrough().on('data', (chunk) => { out += chunk; }), env, credentialOptions: { configDir, keychainBackend: null, env },
+    });
+    return out;
+  };
+  assert.match(await status(), /Access:  read only[^]*\(in 2 days\)/);
+  const { maskedKey, ...json } = JSON.parse(await status('--json'));
+  assert.deepEqual(json, {
+    authenticated: true, source: 'file', apiUrl: server.baseUrl, access: 'read_only', expiresAt: new Date(expiresAt).toISOString(),
+  });
+  assert.ok(!API_KEY.includes(maskedKey));
+});
+
+test('status says when a key has full access and no end', async (t) => {
+  const { cli } = await setup(t);
+  const { access, expiresAt } = JSON.parse((await cli(['status', '--json'])).out);
+  assert.deepEqual({ access, expiresAt }, { access: 'full', expiresAt: null });
+  const text = (await cli(['status'])).out;
+  assert.match(text, /Access:  full\n/);
+  assert.doesNotMatch(text, /Expires/);
+});
+
+test('an ID that is not in the cookbook is not found, whatever it looks like', async (t) => {
+  const { cli } = await setup(t);
+  for (const id of ['rec_999', 'nonsense', 'https://example.com/soup', 'x'.repeat(300)]) {
+    for (const args of [['get', id], ['remove', id, '--yes'], ['move', id, '--no-folder'], ['favorite', id], ['pin', id]]) {
+      const missing = await cli([...args, '--json']);
+      assert.equal(missing.code, 4, args.join(' '));
+      assert.equal(missing.err, `No recipe with the ID "${id}" in your cookbook. Find IDs with \`parsely list\` or \`parsely search\`.`);
+    }
+  }
+});
+
+test('favorite and pin set and take away a mark', async (t) => {
+  const { server, cli } = await setup(t);
+  const { recipeId } = server.addRecipe({ title: 'Soup' });
+  const marks = () => {
+    const { isFavorite, isPinned } = server.recipes.get(recipeId)!;
+    return { isFavorite, isPinned };
+  };
+
+  assert.deepEqual(JSON.parse((await cli(['favorite', recipeId, '--json'])).out), {
+    recipeId, folderId: null, isFavorite: true, isPinned: false, changed: true,
+  });
+  assert.equal(JSON.parse((await cli(['favorite', recipeId, '--json'])).out).changed, false);
+  assert.match((await cli(['pin', recipeId])).out, /is now pinned/);
+  assert.deepEqual(marks(), { isFavorite: true, isPinned: true });
+  assert.equal(JSON.parse((await cli(['list', '--pinned', '--json'])).out).recipes[0].recipeId, recipeId);
+
+  assert.equal(JSON.parse((await cli(['favorite', recipeId, '--off', '--json'])).out).isFavorite, false);
+  assert.match((await cli(['pin', recipeId, '--off'])).out, /is no longer pinned/);
+  assert.deepEqual(marks(), { isFavorite: false, isPinned: false });
+});
+
+/** Every field has a value, so a copy that loses one shows. */
+const cake = {
+  title: 'Cake', description: 'Moist.', servings: 8, prepTimeMinutes: 10, cookTimeMinutes: 40, totalTimeMinutes: 50,
+  ingredients: ['1 cup flour', '1 cup sugar', '2 cups cream'], instructions: ['Mix.', 'Whip.'], tags: ['sweet'],
+  marks: { '1 cup flour': { section: 'Dough', checked: true }, '1 cup sugar': { section: 'Dough' }, '2 cups cream': { section: 'Frosting' }, 'Mix.': { section: 'Dough' }, 'Whip.': { section: 'Frosting' } },
+};
+
+test('get prints what the cookbook holds: ticks, marks, and null for what is not known', async (t) => {
+  const { server, cli } = await setup(t);
+  const { recipeId } = server.addRecipe({ ...cake, isFavorite: true, prepTimeMinutes: null });
+  const recipe = JSON.parse((await cli(['get', recipeId, '--json'])).out);
+  assert.deepEqual(recipe.ingredients, [
+    { text: '1 cup flour', section: 'Dough', checked: true },
+    { text: '1 cup sugar', section: 'Dough', checked: false },
+    { text: '2 cups cream', section: 'Frosting', checked: false },
+  ]);
+  assert.deepEqual(recipe.instructions[1], { text: 'Whip.', section: 'Frosting' });
+  assert.deepEqual(
+    [recipe.isFavorite, recipe.isPinned, recipe.prepTimeMinutes, recipe.cookTimeMinutes, recipe.sourceUrl, recipe.createdAt],
+    [true, false, null, 40, null, '1970-01-01T00:00:00.001Z'],
+  );
+});
+
+test('every command prints a recipe with the same fields, and lists print some of them', async (t) => {
+  const { server, cli } = await setup(t);
+  const { recipeId } = server.addRecipe(cake);
+  const json = async (args: string[], run = {}) => JSON.parse((await cli([...args, '--json'], run)).out);
+  const here: Recipe = {
+    name: 'Pie', prepTime: 0, cookTime: 45, totalTime: 0, servings: 0,
+    recipeIngredient: ['1 apple'], recipeInstructions: ['Bake.'], source: 'browser',
+  };
+
+  const recipe = await json(['get', recipeId]);
+  const fields = Object.keys(recipe).sort();
+  const link = await json(['https://example.com/pie'], { here });
+  assert.deepEqual(Object.keys(link).sort(), fields);
+  assert.deepEqual([link.prepTimeMinutes, link.cookTimeMinutes, link.servings, link.sourceUrl], [null, 45, null, 'https://example.com/pie']);
+  assert.deepEqual(Object.keys(await json(['create', '--title', 'T', '--ingredient', 'i', '--step', 's'])).sort(), fields);
+  const { changed, ...edited } = await json(['edit', recipeId, '--title', 'T']);
+  assert.equal(changed, true);
+  assert.deepEqual(Object.keys(edited).sort(), fields);
+
+  const row = (await json(['search', 'sugar'])).recipes[0];
+  assert.deepEqual(row, Object.fromEntries(Object.keys(row).map((field) => [field, edited[field]])));
+  assert.deepEqual(row, (await json(['list'])).recipes.find((item: { recipeId: string }) => item.recipeId === recipeId));
+
+  // The guide shows part of the same form.
+  const examples = GUIDE.slice(GUIDE.indexOf('\nJSON\n'));
+  const shown = JSON.parse(/\{"recipeId"[^]*?\n(?=list:)/.exec(examples)![0]);
+  for (const [field, value] of Object.entries(shown)) assert.ok(field in recipe, `${field} ${value}`);
+  assert.deepEqual(Object.keys(shown.ingredients[0]), Object.keys(recipe.ingredients[0]));
+});
+
+test('what get prints can be given back to create and edit as it is', async (t) => {
+  const { server, cli } = await setup(t);
+  const folderId = server.addFolder('Baking');
+  for (const original of [
+    server.addRecipe({ ...cake, folderId }),
+    server.addRecipe({ title: 'Toast', ingredients: ['bread'], instructions: ['Toast.'] }),
+  ]) {
+    const printed = (await cli(['get', original.recipeId, '--json'])).out;
+
+    const unchanged = await cli(['edit', original.recipeId, '--input', '-', '--json'], { stdin: printed });
+    assert.equal(unchanged.code, 0, unchanged.err);
+    assert.equal(JSON.parse(unchanged.out).changed, false);
+    assert.equal(server.recipes.get(original.recipeId)!.version, 1);
+
+    const copied = await cli(['create', '--input', '-', '--json'], { stdin: `\uFEFF${printed}` });
+    assert.equal(copied.code, 0, copied.err);
+    const { recipeId, version: _version, marks: _marks, ...copy } = server.recipes.get(JSON.parse(copied.out).recipeId)!;
+    const { recipeId: originalId, version: _v, marks: _m, ...expected } = original;
+    assert.notEqual(recipeId, originalId);
+    assert.deepEqual(copy, expected);
+  }
+});
+
+test('an edit of what get printed changes only that, keeps sections, and says what it cannot do', async (t) => {
+  const { server, cli } = await setup(t);
+  const { recipeId } = server.addRecipe({ ...cake, notes: 'Old' });
+  const get = async () => JSON.parse((await cli(['get', recipeId, '--json'])).out);
+  const edit = (recipe: object) => cli(['edit', recipeId, '--input', '-', '--json'], { stdin: JSON.stringify(recipe) });
+
+  const renamed = await edit({ ...await get(), title: 'Better cake', notes: null });
+  assert.equal(renamed.code, 0, renamed.err);
+  assert.equal(renamed.err, '');
+  assert.equal(server.recipes.get(recipeId)!.title, 'Better cake');
+  assert.equal(server.recipes.get(recipeId)!.notes, '');
+
+  const recipe = await get();
+  recipe.ingredients[1].text = '2 cups sugar';
+  const changed = await edit(recipe);
+  assert.deepEqual(server.recipes.get(recipeId)!.ingredients, ['1 cup flour', '2 cups sugar', '2 cups cream']);
+  assert.match(changed.err, /^Some ingredients are now outside a section/);
+  assert.deepEqual(JSON.parse(changed.out).warnings, [changed.err.trim()]);
+
+  for (const [change, field] of [
+    [{ tags: ['quick'] }, /cannot change tags/], [{ servings: null }, /servings/],
+    [{ recipeId: 'rec_other' }, /recipeId/],
+  ] as const) {
+    const refused = await edit({ ...await get(), title: 'Not this', ...change });
+    assert.equal(refused.code, 2);
+    assert.match(refused.err, field);
+  }
+  assert.equal(server.recipes.get(recipeId)!.title, 'Better cake');
+
+  const copied = await cli(['create', '--input', '-', '--json'], {
+    stdin: JSON.stringify({ ...await get(), notes: 'Mine', sourceUrl: 'https://example.com' }),
+  });
+  assert.match(JSON.parse(copied.out).warnings[0], /left out: sourceUrl, notes, sections\.$/);
+});
+
+test('an edit still works after the recipe was moved or marked, and a newer version is a conflict', async (t) => {
+  const { server, cli } = await setup(t);
+  const { recipeId } = server.addRecipe(cake);
+  const printed = JSON.parse((await cli(['get', recipeId, '--json'])).out);
+  const edit = (change: object) => cli(['edit', recipeId, '--input', '-', '--json'], { stdin: JSON.stringify({ ...printed, ...change }) });
+  await cli(['favorite', recipeId]);
+
+  const alone = await edit({});
+  assert.equal(alone.code, 2);
+  assert.match(alone.err, /cannot change isFavorite[^]*`favorite`/);
+
+  const edited = await edit({ title: 'Better cake' });
+  assert.equal(edited.code, 0, edited.err);
+  assert.equal(server.recipes.get(recipeId)!.title, 'Better cake');
+  assert.equal(server.recipes.get(recipeId)!.isFavorite, true);
+  assert.match(JSON.parse(edited.out).warnings[0], /isFavorite[^]*stays as it is/);
+
+  // The revision is old now, which matters more than the other differences.
+  const stale = await edit({ title: 'Third cake' });
+  assert.equal(stale.code, 5);
+  assert.match(stale.err, /changed since you read it/);
+  assert.equal(server.recipes.get(recipeId)!.title, 'Better cake');
+});
+
+test('search asks for 20 recipes and says when there may be more', async (t) => {
+  const { server, cli } = await setup(t);
+  for (let count = 0; count < 24; count += 1) server.addRecipe({ title: `Lemon ${count}` });
+  server.addRecipe({ title: 'Beef' });
+
+  const many = JSON.parse((await cli(['search', 'lemon', '--json'])).out);
+  assert.equal(many.recipes.length, 20);
+  assert.equal(many.mayHaveMore, true);
+  assert.match((await cli(['search', 'lemon'])).err, /may be more/);
+  assert.equal(JSON.parse((await cli(['search', 'beef', '--json'])).out).mayHaveMore, false);
+  assert.equal((await cli(['search', 'beef'])).err, '');
+});
+
+const pie: Recipe = {
+  name: 'Pie', prepTime: 0, cookTime: 0, totalTime: 0, servings: 4,
+  recipeIngredient: ['1 apple'], recipeInstructions: ['Bake.'], source: 'browser',
+};
+const LINK = 'https://example.com/pie';
+
+test('a link is saved when signed in, and says so once', async (t) => {
+  const { server, cli } = await setup(t);
+  const saved = await cli([LINK, '--json'], { here: pie });
+  const recipe = JSON.parse(saved.out);
+  assert.equal(server.recipes.get(recipe.recipeId)?.title, 'Pie');
+  assert.deepEqual([recipe.saved, recipe.isPrivate, recipe.warnings], [true, true, []]);
+  assert.equal(saved.err, `Saved to your cookbook (${recipe.recipeId}).\n`);
+
+  const only = await cli(['https://example.com/other', '--no-save', '--json'], { here: pie });
+  const read = JSON.parse(only.out);
+  assert.deepEqual([read.saved, read.recipeId, read.isPrivate, read.warnings], [false, null, null, []]);
+  assert.equal(only.err, '');
+  assert.equal(server.recipes.size, 1);
+
+  const signedOut = await cli([LINK, '--json'], { here: pie, apiKey: null });
+  assert.equal(signedOut.code, 0);
+  assert.match(signedOut.err, /^Not saved\. You are not signed in\.[^\n]*\n$/);
+  assert.deepEqual(JSON.parse(signedOut.out).warnings, [signedOut.err.trim()]);
+});
+
+test('a recipe that Parsely read without saving it has no ID', async (t) => {
+  const { cli } = await setup(t, {
+    parse: (url) => [200, { success: true, autoSaved: false, recipeId: 'rec_public', recipe: { url, title: 'Soup', data: { ingredients: ['1 leek'], instructions: ['Boil.'] } } }],
+  });
+  const read = await cli([LINK, '--no-save', '--json'], { here: new ScrapeError('Nothing here.', 'no-recipe') });
+  assert.equal(JSON.parse(read.out).recipeId, null);
+});
+
+test('when only saving fails, that is a warning, or an error if it was asked for', async (t) => {
+  const { server, cli } = await setup(t, { access: 'cookbook-read' });
+  server.addFolder('Baking');
+  const reason = /This key is read only\./;
+  const read = await cli([LINK, '--json'], { here: pie });
+  assert.equal(read.code, 0);
+  assert.match(read.err, /^Not saved\. This key is read only\.[^\n]*\n$/);
+  assert.equal(JSON.parse(read.out).saved, false);
+  assert.match(JSON.parse(read.out).warnings[0], reason);
+
+  for (const option of [['--save'], ['--folder', 'Baking']]) {
+    const failed = await cli([LINK, '--json', ...option], { here: pie });
+    assert.equal(failed.code, 3);
+    assert.match(failed.err, reason);
+    assert.equal(failed.out, '');
+  }
+});
+
+test('--output writes to a file or to stdout, and never hides that a recipe was saved', async (t) => {
+  const { server, cli, configDir } = await setup(t);
+  const { recipeId } = server.addRecipe({ title: 'Soup' });
+  assert.match((await cli(['get', recipeId, '--output', '-'])).out, /^# Soup/);
+  await cli(['get', recipeId, '--output', 'new/soup.json']);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(configDir, 'new/soup.json'), 'utf8')).title, 'Soup');
+  assert.deepEqual(fs.readdirSync(configDir), ['new']);
+
+  const failed = await cli([LINK, '--output', configDir], { here: pie });
+  assert.equal(failed.code, 1);
+  assert.match(failed.err, /^Saved to your cookbook \(rec_\d+\)\. Could not write /);
+});
+
+test('commands that only talk to Parsely do not load the UI or the page reader', async (t) => {
+  const { server, configDir } = await setup(t);
   const { recipeId } = server.addRecipe({ title: 'Soup' });
   const env = {
     PATH: process.env['PATH'], HOME: configDir, PARSELY_DISABLE_KEYCHAIN: '1',
     PARSELY_API_KEY: API_KEY, PARSELY_API_URL: server.baseUrl,
   };
-
-  await Promise.all(([
-    [['folders', '--json'], 0],
-    [['remove', recipeId], 2],
-    [['remove', recipeId, '--yes'], 3],
-    [['get', 'rec_404'], 4],
-  ] as Array<[string[], number]>).map(([args, expected]) => new Promise<void>((resolve, reject) => {
-    const child = spawn(process.execPath, [tsxPath, cliPath, ...args], { cwd: configDir, env });
-    let out = '';
-    let err = '';
-    child.stdout.on('data', (chunk) => { out += chunk; });
-    child.stderr.on('data', (chunk) => { err += chunk; });
-    child.on('error', reject);
-    child.on('close', (code) => {
-      try {
-        assert.equal(code, expected, `${args.join(' ')}: ${err}`);
-        assert.equal(out === '', expected !== 0);
-        assert.equal(err === '', expected === 0);
-        resolve();
-      } catch (error) {
-        reject(error);
-      }
+  const refuse = new URL('./support/refuse-heavy-modules.mjs', import.meta.url).href;
+  await Promise.all([['--version'], ['status'], ['list'], ['search', 'soup'], ['get', recipeId]].map(async (args) => {
+    const child = spawn(process.execPath, ['--import', 'tsx', '--import', refuse, cliPath, ...args], {
+      cwd: path.dirname(cliPath), env, stdio: ['ignore', 'ignore', 'pipe'],
     });
-    child.stdin.end('y\n');
-  })));
-  assert.equal(server.recipes.size, 1);
+    let err = '';
+    child.stderr.on('data', (chunk) => { err += chunk; });
+    const code = await new Promise((resolve) => { child.once('close', resolve); });
+    assert.equal(code, 0, `${args.join(' ')}: ${err}`);
+  }));
 });

@@ -1,22 +1,25 @@
 import { execFileSync } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { parseServings, type Recipe, type NutritionInfo } from './scraper.js';
+import type { Recipe, NutritionInfo } from './scraper.js';
 import type {
   CookbookRecipeDetail,
   CookbookRecipeSummary,
   EphemeralRecipePayload,
 } from './parsely-client.js';
 import { formatMinutes } from '../utils/helpers.js';
+import { countServings } from '../utils/servings.js';
 
-type CloudRow = { text: string; section?: string } | string;
+type CloudRow = { text: string; section?: string; checked?: boolean } | string;
 
 /** Older catalog rows can hold plain strings or omit a list entirely. */
-function cloudRows(items: ReadonlyArray<CloudRow> | null | undefined): Array<{ text: string; section?: string }> {
+export function cloudRows(
+  items: ReadonlyArray<CloudRow> | null | undefined,
+): Array<{ text: string; section?: string; checked?: boolean }> {
   return (items ?? [])
-    .map((item) => (typeof item === 'string' ? { text: item } : item))
+    .map((item): Exclude<CloudRow, string> => (typeof item === 'string' ? { text: item } : item))
     .filter((item) => typeof item.text === 'string' && item.text.trim() !== '')
-    .map(({ text, section }) => ({ text, section: section?.trim() || undefined }));
+    .map(({ text, section, checked }) => ({ text, section: section?.trim() || undefined, checked }));
 }
 
 function cloudLists(
@@ -27,7 +30,7 @@ function cloudLists(
   return {
     recipeIngredient: rows.map((row) => row.text),
     ingredientRowSections: rows.map((row) => row.section),
-    recipeInstructions: cloudRows(instructions).map((row) => (row.section ? row : row.text)),
+    recipeInstructions: cloudRows(instructions).map(({ text, section }) => (section ? { text, section } : text)),
   };
 }
 
@@ -41,8 +44,6 @@ export function fromEphemeralRecipe(
   } = {},
 ): Recipe {
   return {
-    // Once saved, the cookbook ID is the one `get`, `edit`, and `move` accept.
-    id: (meta.saved && meta.recipeId) || payload.id,
     name: payload.title,
     description: payload.description ?? undefined,
     prepTime: payload.prepTime ?? 0,
@@ -50,20 +51,19 @@ export function fromEphemeralRecipe(
     totalTime: payload.totalTime ?? 0,
     servings: payload.servings ?? 0,
     ...cloudLists(payload.ingredients, payload.instructions),
-    originalUrl: payload.originalUrl ?? undefined,
+    // Parsely gives files an address of its own, which nobody can open.
+    originalUrl: /^https?:\/\//i.test(payload.originalUrl ?? '') ? payload.originalUrl! : undefined,
     imageUrl: payload.imageUrl ?? undefined,
     nutrition: (payload.nutrition ?? null) as NutritionInfo | null,
     tags: payload.tags ?? undefined,
     rating: payload.rating ?? undefined,
     reviewCount: payload.reviewCount ?? undefined,
+    notes: payload.notes ?? undefined,
     yieldText: payload.yieldText ?? undefined,
     yieldQuantity: payload.yieldQuantity ?? undefined,
     yieldUnit: payload.yieldUnit ?? undefined,
-    ingredientSections: payload.ingredientSections,
-    instructionSections: payload.instructionSections,
     video: payload.video ?? undefined,
-    createdAt: payload.createdAt,
-    recipeId: meta.recipeId,
+    recipeId: meta.saved ? meta.recipeId : undefined,
     saved: meta.saved,
     folderId: meta.folderId ?? undefined,
     isPrivate: meta.isPrivate,
@@ -73,7 +73,6 @@ export function fromEphemeralRecipe(
 
 export function fromMcpRecipeDetail(detail: CookbookRecipeDetail): Recipe {
   return {
-    id: detail.recipeId,
     recipeId: detail.recipeId,
     name: detail.title,
     description: detail.description ?? undefined,
@@ -90,14 +89,10 @@ export function fromMcpRecipeDetail(detail: CookbookRecipeDetail): Recipe {
     yieldText: detail.yieldText ?? undefined,
     yieldQuantity: detail.yieldQuantity ?? undefined,
     yieldUnit: detail.yieldUnit ?? undefined,
-    ingredientSections: detail.ingredientSections,
-    instructionSections: detail.instructionSections,
     video: detail.video ?? undefined,
     notes: detail.notes ?? undefined,
     personalNotes: detail.personalNotes ?? undefined,
-    revision: detail.revision,
     truncated: detail.truncated,
-    createdAt: new Date(detail.createdAt).toISOString(),
     saved: true,
     folderId: detail.folderId ?? undefined,
     source: 'cookbook',
@@ -129,24 +124,14 @@ export function ingredientRows(recipe: Recipe): RecipeRow[] {
 }
 
 export function instructionRows(recipe: Recipe): RecipeRow[] {
-  const steps: Array<{ text: string; section?: string }> = [];
-  for (const step of recipe.recipeInstructions ?? []) {
-    if (typeof step === 'string') {
-      steps.push({ text: step });
-      continue;
-    }
-    for (const text of [step.text, ...(step.itemListElement ?? []).map((item) => item.text)]) {
-      if (text) steps.push({ text, section: step.section });
-    }
-  }
-  return withHeadings(steps);
+  return withHeadings((recipe.recipeInstructions ?? []).map((step) => (typeof step === 'string' ? { text: step } : step)));
 }
 
 /** Servings and yield. Servings are left out when the yield in words already says them. */
 export function yieldRows(recipe: Recipe): Array<{ label: 'Servings' | 'Yield'; value: string }> {
   const { servings, yieldText } = recipe;
   return [
-    ...(servings > 0 && !(yieldText && parseServings(yieldText) === servings)
+    ...(servings > 0 && !(yieldText && countServings(yieldText) === servings)
       ? [{ label: 'Servings' as const, value: String(servings) }]
       : []),
     ...(yieldText ? [{ label: 'Yield' as const, value: yieldText }] : []),
@@ -158,63 +143,23 @@ export function recipeVideoUrl(recipe: Recipe): string | undefined {
   return recipe.video?.contentUrl || recipe.video?.url || recipe.video?.embedUrl || undefined;
 }
 
-export function formatRecipeJson(recipe: Recipe): string {
-  const canonical = {
-    id: recipe.id ?? recipe.recipeId ?? null,
-    recipeId: recipe.recipeId ?? null,
-    title: recipe.name ?? 'Untitled Recipe',
-    description: recipe.description ?? null,
-    prepTime: recipe.prepTime,
-    cookTime: recipe.cookTime,
-    totalTime: recipe.totalTime,
-    servings: recipe.servings || null,
-    ingredients: ingredientRows(recipe).map(({ text, section }, index) => ({
-      id: `ing-${index + 1}`,
-      text,
-      checked: false,
-      section: section ?? null,
-    })),
-    instructions: instructionRows(recipe).map(({ text, section }, index) => ({
-      id: `step-${index + 1}`,
-      step: index + 1,
-      text,
-      section: section ?? null,
-    })),
-    originalUrl: recipe.originalUrl ?? null,
-    imageUrl: recipe.imageUrl ?? null,
-    nutrition: recipe.nutrition ?? null,
-    tags: recipe.tags ?? null,
-    rating: recipe.rating ?? null,
-    reviewCount: recipe.reviewCount ?? null,
-    yieldText: recipe.yieldText ?? null,
-    yieldQuantity: recipe.yieldQuantity ?? null,
-    yieldUnit: recipe.yieldUnit ?? null,
-    ingredientSections: recipe.ingredientSections ?? [],
-    instructionSections: recipe.instructionSections ?? [],
-    video: recipe.video ?? null,
-    createdAt: recipe.createdAt ?? new Date().toISOString(),
-    saved: recipe.saved ?? false,
-    // The cookbook does not say whether a saved recipe is private.
-    isPrivate: recipe.isPrivate ?? (recipe.source === 'cookbook' ? null : false),
-    folderId: recipe.folderId ?? null,
-    notes: recipe.notes ?? null,
-    personalNotes: recipe.personalNotes ?? null,
-    revision: recipe.revision ?? null,
-    truncated: recipe.truncated ?? false,
-    source: recipe.source,
-  };
-
-  return `${JSON.stringify(canonical, null, 2)}\n`;
+/** Text from a page, with a backslash before what would start HTML, a link or an image. */
+export function plain(text: string): string {
+  const hasLink = /\][(\[:]/.test(text);
+  return text.replace(/(\\*)(<(?=[a-z/!?])|\[)/gi, (match: string, slashes: string, start: string) => (
+    // A backslash that is already there would undo the new one.
+    start === '[' && !hasLink ? match : `${slashes}${slashes}\\${start}`
+  ));
 }
 
 export function formatRecipeMarkdown(recipe: Recipe): string {
   const lines: string[] = [];
-  const title = recipe.name?.trim() || 'Untitled Recipe';
+  const title = plain(recipe.name?.trim() || 'Untitled Recipe');
   lines.push(`# ${title}`);
   lines.push('');
 
   if (recipe.description?.trim()) {
-    lines.push(recipe.description.trim());
+    lines.push(plain(recipe.description.trim()));
     lines.push('');
   }
 
@@ -222,23 +167,23 @@ export function formatRecipeMarkdown(recipe: Recipe): string {
   if (recipe.prepTime > 0) meta.push(`- **Prep:** ${formatMinutes(recipe.prepTime)}`);
   if (recipe.cookTime > 0) meta.push(`- **Cook:** ${formatMinutes(recipe.cookTime)}`);
   if (recipe.totalTime > 0) meta.push(`- **Total:** ${formatMinutes(recipe.totalTime)}`);
-  for (const { label, value } of yieldRows(recipe)) meta.push(`- **${label}:** ${value}`);
+  for (const { label, value } of yieldRows(recipe)) meta.push(`- **${label}:** ${plain(value)}`);
   if (recipe.tags && recipe.tags.length > 0) {
-    meta.push(`- **Tags:** ${recipe.tags.join(', ')}`);
+    meta.push(`- **Tags:** ${plain(recipe.tags.join(', '))}`);
   }
   if (recipe.originalUrl) {
-    meta.push(`- **Source:** ${recipe.originalUrl}`);
+    meta.push(`- **Source:** ${plain(recipe.originalUrl)}`);
   }
   const videoUrl = recipeVideoUrl(recipe);
-  if (videoUrl) meta.push(`- **Video:** ${videoUrl}`);
+  if (videoUrl) meta.push(`- **Video:** ${plain(videoUrl)}`);
   if (meta.length > 0) {
     lines.push(...meta, '');
   }
 
   const pushRows = (rows: RecipeRow[], marker: (index: number) => string) => {
     rows.forEach(({ text, heading }, index) => {
-      if (heading) lines.push(...(index > 0 ? [''] : []), `### ${heading.replace(/\s+/g, ' ')}`, '');
-      lines.push(`${marker(index)} ${text}`);
+      if (heading) lines.push(...(index > 0 ? [''] : []), `### ${plain(heading.replace(/\s+/g, ' '))}`, '');
+      lines.push(`${marker(index)} ${plain(text)}`);
     });
   };
 
@@ -260,18 +205,21 @@ export function formatRecipeMarkdown(recipe: Recipe): string {
   }
 
   for (const [heading, text] of [['Notes', recipe.notes], ['My notes', recipe.personalNotes]]) {
-    if (text?.trim()) lines.push('', `## ${heading}`, '', text.trim());
+    if (text?.trim()) lines.push('', `## ${heading}`, '', plain(text.trim()));
   }
 
   if (recipe.nutrition) {
-    const nutritionLines: string[] = [];
-    if (recipe.nutrition.calories) nutritionLines.push(`- Calories: ${recipe.nutrition.calories}`);
-    if (recipe.nutrition.proteinContent) nutritionLines.push(`- Protein: ${recipe.nutrition.proteinContent}`);
-    if (recipe.nutrition.carbohydrateContent) nutritionLines.push(`- Carbs: ${recipe.nutrition.carbohydrateContent}`);
-    if (recipe.nutrition.fatContent) nutritionLines.push(`- Fat: ${recipe.nutrition.fatContent}`);
-    if (recipe.nutrition.fiberContent) nutritionLines.push(`- Fiber: ${recipe.nutrition.fiberContent}`);
-    if (recipe.nutrition.sugarContent) nutritionLines.push(`- Sugar: ${recipe.nutrition.sugarContent}`);
-    if (recipe.nutrition.sodiumContent) nutritionLines.push(`- Sodium: ${recipe.nutrition.sodiumContent}`);
+    const { nutrition } = recipe;
+    const nutritionLines = ([
+      ['Serving size', nutrition.servingSize],
+      ['Calories', nutrition.calories],
+      ['Protein', nutrition.proteinContent],
+      ['Carbs', nutrition.carbohydrateContent],
+      ['Fat', nutrition.fatContent],
+      ['Fiber', nutrition.fiberContent],
+      ['Sugar', nutrition.sugarContent],
+      ['Sodium', nutrition.sodiumContent],
+    ] as const).flatMap(([label, value]) => (value ? [`- ${label}: ${plain(value)}`] : []));
     if (nutritionLines.length > 0) {
       lines.push('', '## Nutrition', '', ...nutritionLines);
     }
@@ -287,11 +235,11 @@ export function formatRecipeListMarkdown(recipes: CookbookRecipeSummary[]): stri
     const time = recipe.totalTimeMinutes ? ` (${formatMinutes(recipe.totalTimeMinutes)})` : '';
     const flags = [recipe.isPinned ? 'pinned' : '', recipe.isFavorite ? 'favorite' : ''].filter(Boolean);
     const suffix = flags.length > 0 ? ` [${flags.join(', ')}]` : '';
-    return `- **${recipe.title.replace(/\s+/g, ' ')}**${time}${suffix} — \`${recipe.recipeId}\``;
+    return `- **${plain(recipe.title.replace(/\s+/g, ' '))}**${time}${suffix} — \`${recipe.recipeId}\``;
   }).join('\n')}\n`;
 }
 
-export function slugifyRecipeTitle(title?: string): string {
+function slugifyRecipeTitle(title?: string): string {
   const slug = (title ?? 'recipe')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')

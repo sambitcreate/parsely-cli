@@ -7,6 +7,7 @@ const line = (before: string, after = ''): Line => ({ before, after });
 test('editLine types at the cursor and drops line breaks and escape codes from pasted text', () => {
   assert.deepEqual(editLine(line('ab', 'ef'), 'cd', {}), line('abcd', 'ef'));
   assert.deepEqual(editLine(EMPTY_LINE, 'https://example.com/\r\n', {}), line('https://example.com/'));
+  assert.deepEqual(editLine(EMPTY_LINE, 'https://example.com/soup\rIt is great', {}), line('https://example.com/soup It is great'));
   assert.deepEqual(editLine(EMPTY_LINE, 'a\u001B[31m\tb\u0007', {}), line('a b'));
 });
 

@@ -1,44 +1,13 @@
-import test, { type TestContext } from 'node:test';
+import test from 'node:test';
 import assert from 'node:assert/strict';
 import dgram from 'node:dgram';
-import type dns from 'node:dns';
-import dnsPromises from 'node:dns/promises';
 import http from 'node:http';
 import net from 'node:net';
 import { findChrome, scrapeRecipe } from '../src/services/scraper.js';
 import { startBrowserProxy } from '../src/utils/browser-proxy.js';
+import { listen, mockNetwork, PUBLIC_ADDRESS } from './support/fake-site.js';
 
-const PUBLIC_ADDRESS = '93.184.216.34';
 const realConnect = net.connect.bind(net) as (options: net.TcpNetConnectOpts) => net.Socket;
-
-/** Fake name lookups, with a server on `publicPort` at PUBLIC_ADDRESS. Other connections are real. */
-function mockNetwork(t: TestContext, publicPort: number, resolve: (host: string) => string) {
-  t.mock.method(dnsPromises, 'lookup', async (host: string) => [{ address: resolve(host), family: 4 }]);
-  t.mock.method(net, 'connect', (options: net.TcpNetConnectOpts, ...rest: unknown[]) => {
-    if (!options.lookup) return (realConnect as (...args: unknown[]) => net.Socket)(options, ...rest);
-    let { port } = options;
-    const lookup: net.LookupFunction = (host, lookupOptions, callback) => {
-      options.lookup!(host, lookupOptions, (error, found) => {
-        callback(error, (found as dns.LookupAddress[]).map(
-          (entry) => (entry.address === PUBLIC_ADDRESS ? { address: '127.0.0.1', family: 4 } : entry),
-        ));
-      });
-    };
-    options.lookup(options.host!, { all: true }, (_error, found) => {
-      if ((found as dns.LookupAddress[])[0]?.address === PUBLIC_ADDRESS) port = publicPort;
-    });
-    return realConnect({ ...options, port, lookup });
-  });
-}
-
-async function listen(t: TestContext, server: net.Server): Promise<number> {
-  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => new Promise((resolve) => {
-    server.close(resolve);
-    (server as Partial<http.Server>).closeAllConnections?.();
-  }));
-  return (server.address() as net.AddressInfo).port;
-}
 
 test('the browser proxy connects to checked public addresses only', async (t) => {
   let connections = 0;
@@ -117,11 +86,17 @@ test('a recipe page cannot reach local servers from Chromium', async (t) => {
 
   let publicPopupLoaded = false;
   let endHold = () => {};
-  const page = `<script type="application/ld+json">${JSON.stringify({
+  const recipeData = JSON.stringify({
     '@type': 'Recipe', name: 'Soup', recipeIngredient: ['1 onion'], recipeInstructions: ['Boil.'],
-  })}</script><script>
-    // Keeps the scrape waiting while the page does the rest.
-    fetch('/hold');
+  });
+  const page = `<body><script>
+    // The recipe comes last, so that it takes Chrome to read it, after the rest is done.
+    fetch('/hold').then(() => {
+      const data = document.createElement('script');
+      data.type = 'application/ld+json';
+      data.textContent = ${JSON.stringify(recipeData)};
+      document.body.append(data);
+    });
     for (const host of ['127.0.0.1', 'localhost', 'router.example.test']) {
       window.open('http://' + host + ':${localPort}/');
     }

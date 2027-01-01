@@ -1,7 +1,7 @@
 {
   "name": "@sambitcreate/parsely-cli",
-  "version": "3.1.0",
-  "description": "A smart recipe scraper CLI with interactive TUI built on Ink",
+  "version": "4.0.0",
+  "description": "Read recipes from links and files in your terminal, and keep them in your Parsely cookbook. JSON output for scripts and AI agents.",
   "type": "module",
   "main": "dist/cli.js",
   "bin": {
@@ -9,18 +9,23 @@
   },
   "scripts": {
     "start": "tsx src/cli.tsx",
-    "dev": "tsx watch src/cli.tsx",
-    "build": "tsc",
+    "dev": "node --watch --import tsx src/cli.tsx",
+    "build": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\" && tsc",
     "prepublishOnly": "npm run build",
-    "test": "tsx --test \"test/**/*.test.ts\"",
+    "test": "tsx --import ./test/support/isolate.mjs --test \"test/**/*.test.ts\"",
     "typecheck": "tsc --noEmit"
   },
   "keywords": [
     "recipe",
-    "scraper",
+    "recipes",
+    "parsely",
+    "cookbook",
+    "cooking",
+    "recipe-scraper",
+    "json",
+    "markdown",
+    "ai-agents",
     "cli",
-    "tui",
-    "ink",
     "terminal"
   ],
   "license": "MIT",
@@ -29,10 +34,7 @@
   },
   "files": [
     "dist",
-    "public/parsely-logo.svg",
-    "package.json",
-    "README.md",
-    "LICENSE"
+    "CHANGELOG.md"
   ],
   "repository": {
     "type": "git",
@@ -45,9 +47,7 @@
   "dependencies": {
     "chalk": "^5.6.2",
     "cheerio": "^1.0.0",
-    "dotenv": "^16.4.7",
     "ink": "^5.1.0",
-    "openai": "^6.37.0",
     "puppeteer-core": "^26.3.0",
     "react": "^18.3.1",
     "string-width": "^7.2.0",

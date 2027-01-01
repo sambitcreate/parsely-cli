@@ -4,6 +4,7 @@ import net from 'node:net';
 import { Readable } from 'node:stream';
 import {
   assertSafePublicUrl,
+  connectToAddresses,
   isUnsafeIpAddress,
   normalizeUrlHostname,
   resolvePublicHostAddresses,
@@ -17,6 +18,14 @@ export class UnsafeRedirectError extends Error {
   constructor(message: string) {
     super(message);
     this.name = 'UnsafeRedirectError';
+  }
+}
+
+/** An answer with a status that a `Response` cannot hold, such as 999. */
+export class UnknownStatusError extends Error {
+  constructor(readonly status: number) {
+    super(`HTTP ${status}`);
+    this.name = 'UnknownStatusError';
   }
 }
 
@@ -72,7 +81,7 @@ function cancelResponseBody(response: Response): void {
 }
 
 /**
- * Perform a single HTTP(S) request pinned to a DNS-validated public IP address.
+ * Perform a single HTTP(S) request pinned to DNS-validated public IP addresses.
  * Does not follow redirects automatically; preserves `Host` and TLS `servername` (SNI).
  */
 export async function safePublicFetch(
@@ -95,9 +104,7 @@ export async function safePublicFetch(
     throw new Error(`Unsafe connect address for ${originalHostname}`);
   }
 
-  const connectAddress = hostIsIp !== 0
-    ? originalHostname
-    : (await resolvePublicHostAddresses(originalHostname, init.signal))[0]!;
+  const addresses = await resolvePublicHostAddresses(originalHostname, init.signal);
   throwIfAborted(init.signal);
 
   const port = url.port ? Number(url.port) : url.protocol === 'https:' ? 443 : 80;
@@ -119,8 +126,9 @@ export async function safePublicFetch(
     const req = requestModule.request(
       {
         protocol: url.protocol,
-        hostname: connectAddress,
+        hostname: originalHostname,
         port,
+        ...connectToAddresses(addresses),
         path,
         method: init.method ?? 'GET',
         headers,
@@ -135,6 +143,7 @@ export async function safePublicFetch(
 
         try {
           const status = res.statusCode ?? 0;
+          if (status > 599) throw new UnknownStatusError(status);
           const hasNoBody = init.method === 'HEAD' || [204, 205, 304].includes(status);
           const response = new Response(
             hasNoBody ? null : (Readable.toWeb(res) as ReadableStream),

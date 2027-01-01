@@ -1,7 +1,7 @@
 import { execFileSync } from 'node:child_process';
 import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, isAbsolute, join } from 'node:path';
 import { CliError, EXIT_CODES } from '../utils/errors.js';
 
 export const PARSELY_API_KEY_PREFIX = 'parsely_mcp_v1_';
@@ -64,14 +64,14 @@ export function resolveApiBaseUrl(
   try {
     parsed = new URL(candidate);
   } catch {
-    throw new Error('Invalid Parsely API URL. Expected something like https://parsely.us.');
+    throw new CliError('Invalid Parsely API URL. Expected something like https://parsely.us.', EXIT_CODES.usage);
   }
   if (parsed.username || parsed.password) {
-    throw new Error('The Parsely API URL must not contain a username or password.');
+    throw new CliError('The Parsely API URL must not contain a username or password.', EXIT_CODES.usage);
   }
   const isLoopback = ['localhost', '127.0.0.1', '[::1]'].includes(parsed.hostname);
   if (parsed.protocol !== 'https:' && !(parsed.protocol === 'http:' && isLoopback)) {
-    throw new Error('The Parsely API URL must use https:// (http:// is allowed for localhost only).');
+    throw new CliError('The Parsely API URL must use https:// (http:// is allowed for localhost only).', EXIT_CODES.usage);
   }
 
   return `${parsed.origin}${parsed.pathname}`.replace(/\/+$/, '');
@@ -109,7 +109,8 @@ export function getCredentialsFilePath(
     return join(configDirOverride, 'credentials.json');
   }
   const xdg = env['XDG_CONFIG_HOME']?.trim();
-  const baseDir = xdg || join(homedir(), '.config');
+  // Anything else would put the key in whatever folder this runs in.
+  const baseDir = xdg && isAbsolute(xdg) ? xdg : join(homedir(), '.config');
   return join(baseDir, 'parsely', 'credentials.json');
 }
 

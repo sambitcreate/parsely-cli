@@ -59,7 +59,7 @@ export function drawHeader(canvas: Canvas, account: AccountStatus): void {
 
 /** Nothing to offer when the terminal's own colors are all there is. */
 export function themeHint(mode: ThemeMode): KeyHint[] {
-  return getColorDepth() === 'plain' ? [] : [['ctrl+t', mode === 'dark' ? 'light' : 'dark']];
+  return ['plain', 'none'].includes(getColorDepth()) ? [] : [['ctrl+t', mode === 'dark' ? 'light' : 'dark']];
 }
 
 /** A centered box for one message. Returns the row below it. */

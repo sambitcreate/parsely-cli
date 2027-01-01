@@ -7,6 +7,123 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [4.0.0] - 2026-12-30
+
+Made for scripts and AI agents first. Reading a recipe now also saves it, all commands print a recipe in the same form, and errors can be read by a program. There is no compatibility with the old names, so check your scripts against the tables below.
+
+### Breaking changes
+
+- **Reading saves.** When you are signed in, `parsely <link|file>` and the app save every recipe that has at least one ingredient and one step. Pass `--no-save` to only read. A link is saved as your private copy, as this computer read it.
+- **This computer reads links, and HTML and JSON files, first**, also when you are signed in. Parsely's server reads them only when this computer finds no complete recipe.
+- **The OpenAI key is gone.** `OPENAI_API_KEY`, `PARSELY_OPENAI_MODEL`, and `~/.config/parsely/.env` are no longer read. Sign in, and Parsely reads the pages that this computer cannot.
+- **`--save` fails when it cannot save.** It prints no recipe then, and the exit code says why.
+
+#### Commands and options
+
+| Before | Now |
+| --- | --- |
+| `parsely <link> --json` only reads | Also saves when signed in. Add `--no-save` to only read |
+| `--save --folder <name>` | `--folder <name>` is enough |
+| `parsely <link> --folder <name>` in a terminal opens the app | Saves the recipe and prints it |
+| `cat notes.txt \| parsely` | `cat notes.txt \| parsely -` |
+| `remove --json` and `folders delete --json` ask first in a terminal | They never ask, and need `--yes` |
+| `--output recipe.json` writes Markdown | Writes JSON. Add `--markdown` for Markdown |
+| `--output -` writes a file with the name `-` | Prints to stdout |
+| `--json --markdown` prints JSON | An error |
+| A word that is not a command is read as a website | An error, which suggests a command when one is close |
+| `search` gives 10 recipes | Gives 20. `--limit` changes it |
+| With `CI` set, a terminal opens the app | Prints the recipe |
+| With `--json`, errors are text | Errors are one line of JSON on stderr |
+| `Warning: ...` on stderr | The same place, without the word `Warning:` |
+
+Messages also changed: "logged in" is now "signed in". Use exit codes and `--json`, not the text.
+
+#### JSON of a recipe
+
+This is what reading a link or a file, `get`, `create`, and `edit` print.
+
+| Before | Now |
+| --- | --- |
+| `id` | `recipeId` |
+| `recipeId` of a recipe that was not saved | `null` |
+| `prepTime`, `cookTime`, `totalTime` | `prepTimeMinutes`, `cookTimeMinutes`, `totalTimeMinutes` |
+| `0` for a time that is not known | `null` |
+| `originalUrl` | `sourceUrl`, and `null` for a file |
+| `ingredients[].id`, `instructions[].id`, `instructions[].step` | Removed. The order of the list counts |
+| `ingredients[].checked` is always `false` | The real value in the cookbook, and `null` for a recipe that was just read |
+| `ingredientSections`, `instructionSections` | Removed. Every line has its `section` |
+| `tags: null` | `tags: []` |
+| `createdAt` is the current time for a recipe that was just read | `null` |
+| `isPrivate` of a recipe that was not saved | `null` |
+| `source` | Removed |
+| | New: `isFavorite`, `isPinned`, `selectedServings`, `updatedAt`, `difficulty`, `warnings`. `edit` adds `changed` |
+
+#### Other JSON
+
+| Before | Now |
+| --- | --- |
+| `expectedRevision` in `edit --input` | `revision`, as `get --json` prints it |
+| `tool`, `contentTrust` in every answer about the cookbook | Removed |
+| `createdAt`, `updatedAt` in `list`, `search`, and `folders` in milliseconds | Times such as `2026-12-30T12:00:00.000Z` |
+| `search` | New: `mayHaveMore` |
+| `selectedServings`, `checkedIngredientIds`, `checkedInstructionIds`, `cookModeStepIndex` in `move` | Removed |
+| `status`: `connection.access` is `cookbook-read-write` or `cookbook-read` | `access` is `full` or `read_only`, and `null` when signed out |
+| `status`: `connection.expiresAt` in milliseconds | `expiresAt` as a time, or `null` |
+| `status`: `connection.authenticated`, `connection.credential` | Removed. `authenticated` stays |
+
+Rows of `list` and `search` have only these fields: `recipeId`, `title`, `description`, `totalTimeMinutes`, `tags`, `folderId`, `isFavorite`, `isPinned`, `selectedServings`, `imageUrl`, `createdAt`, `updatedAt`.
+
+#### Exit codes
+
+| What happened | Before | Now |
+| --- | --- | --- |
+| A limit was reached, or a site or Parsely did not answer | 1 | 6 |
+| `get`, `move`, or `remove` with an ID in the wrong form | 1 | 4 |
+| No link, nothing on stdin, or no key at `login` | 1 | 2 |
+| A `--input` file that cannot be read, or an invalid `PARSELY_API_URL` | 1 | 2 |
+| Two of `--folder`, `--favorites`, and `--pinned` | 1 | 2 |
+| `--json` together with `--markdown` | 0 | 2 |
+| A page with only a title or a description | 0 | 1 |
+| Stopped with `SIGTERM` | Did not always stop | 143 |
+
+### Added
+- `parsely guide`, a short guide for scripts and AI agents.
+- `parsely help <command>`, and suggestions for mistyped commands.
+- `parsely favorite <id>` and `parsely pin <id>`. `--off` takes the mark away.
+- JSON errors with a stable `code`, and `retryAfterSeconds` when Parsely says how long to wait.
+- `create --input` and `edit --input` accept what `get --json` prints. `edit` sends only what you changed.
+- `login` opens the page where you create an API key. `--no-browser` only prints its address. `login` and `status` say what the key can do and when it expires.
+- A link on stdin is read as a link.
+- Recipes read on this computer have tags, rating, review count, notes, and serving size. Recipe data in the attributes of a page is read too.
+- In the app: signing in from an open recipe, which is then saved, files dropped on the window, and links with text around them.
+- `NO_COLOR` turns off all color.
+- HTML and JSON files can be up to 5 MB.
+
+### Changed
+- Links are downloaded first, and Chrome is opened only when that gives no complete recipe. Many pages can now be read without Chrome, and faster.
+- Short and redirected links are saved under the address of the recipe page.
+- The app shows a recipe as soon as it is read, says whether it is saved, and finishes a running save when you quit.
+- Short waits of up to 10 seconds are waited out once, except for commands that change the cookbook.
+- "1 loaf, 10 servings" counts as 10 servings, and "2 dozen" as 24.
+- Step numbers such as "Step 1" are left out of the text of steps, and step headings are kept.
+
+### Fixed
+- Errors say what went wrong with a page: it does not exist, the site refused this computer, it was too slow, or it holds no recipe.
+- A save whose answer got lost says "This may not be saved" instead of claiming that it failed.
+- Chrome no longer keeps running when Parsely is stopped, and dialogs or endless scripts on a page no longer block it.
+- Sites without HTTPS open in Chrome.
+- Older pages that are not in UTF-8 keep characters such as ½ and ñ.
+- Nested steps, step headings, and more ways to write times and servings are read.
+- `edit` warns when a changed line lost its section.
+- Keys that arrive together, such as from a held arrow key or the mouse wheel, all count.
+
+### Security
+- An argument that contains an API key is refused without printing it.
+- Hidden characters and characters that reorder text are removed from recipe text, and control characters in links are encoded.
+- Markdown output escapes HTML, links, and images that come from a page.
+- Pages are read on a separate thread with a time limit, and pages over 10 MB are refused.
+- `XDG_CONFIG_HOME` is ignored unless it is an absolute path, so a key never lands in the current folder.
+
 ## [3.1.0] - 2026-12-30
 
 ### Added

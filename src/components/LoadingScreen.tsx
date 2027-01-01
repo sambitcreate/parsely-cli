@@ -1,6 +1,5 @@
 import React, { useContext, useEffect, useState } from 'react';
 import { useScreenKeys } from '../hooks/useScreenKeys.js';
-import type { ScrapeStatus } from '../services/scraper.js';
 import type { ThemeMode } from '../theme.js';
 import { Canvas } from '../ui/canvas.js';
 import { drawHeader, drawKeys, drawMessage, themeHint, type AccountStatus } from '../ui/parts.js';
@@ -23,12 +22,12 @@ export function drawLoading(
   const below = drawMessage(canvas, y, [`${spinner} ${view.title}`]);
   const detail = sanitizeTerminalText(view.detail ?? '');
   canvas.center(below + 1, fitText(detail, canvas.width - 4), { fg: 'muted' });
-  drawKeys(canvas, [['esc', 'back'], ...themeHint(mode), ['ctrl+c', 'exit']]);
+  drawKeys(canvas, [['esc', 'back'], ['ctrl+c', 'exit'], ...themeHint(mode)]);
   return canvas;
 }
 
 export function LoadingScreen({ width, height, account, title, status, onBack }: {
-  width: number; height: number; account: AccountStatus; title: string; status?: ScrapeStatus | null; onBack: () => void;
+  width: number; height: number; account: AccountStatus; title: string; status: string; onBack: () => void;
 }) {
   const mode = useContext(ThemeModeContext);
   const [frame, setFrame] = useState(0);
@@ -42,5 +41,5 @@ export function LoadingScreen({ width, height, account, title, status, onBack }:
     if (key.escape) onBack();
   });
 
-  return <Screen canvas={drawLoading(width, height, mode, { account, title, detail: status?.message, frame })} />;
+  return <Screen canvas={drawLoading(width, height, mode, { account, title, detail: status, frame })} />;
 }
